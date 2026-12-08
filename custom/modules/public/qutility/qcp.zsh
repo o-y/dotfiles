@@ -96,7 +96,7 @@ _qcp() {
         return
     fi
 }
-compdef _qcp qcp
+# compdef _qcp qcp
 
 ##
 ## qcp - Remote SSH Preflight File Fetcher
