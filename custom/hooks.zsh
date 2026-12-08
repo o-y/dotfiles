@@ -2,7 +2,14 @@ _load_compinit() {
     setopt local_options extended_glob
 
     zstyle ':completion:*' completer _expand _complete _ignored _correct _approximate
-    zstyle ':completion:*' list-colors ${(s.:.)LS_COLORS}
+    # Colour the completion lists, LS_COLORS isn't set on every platform
+    # (e.g. macOS), in which case fall back to a palette of our own.
+    local -a list_colours=(${(s.:.)LS_COLORS})
+    (( $#list_colours )) || list_colours=('di=38;5;38' 'ln=36' 'ex=32' 'so=35' 'pi=33' 'bd=33' 'cd=33')
+
+    # Where a completion has a description (e.g. 'add  -- add file contents
+    # to index'), colour the completion and dim its description.
+    zstyle ':completion:*' list-colors $list_colours '=(#b)(*[^ ])( #-- *)=0=36=38;5;244'
     zstyle :compinstall filename "$PWD"
     zstyle ':completion:*' menu select
     zstyle ':completion:*' list-cols 1 

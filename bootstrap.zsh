@@ -53,6 +53,7 @@ dependencies_common=(
   "atuin:cargo" "cargo install atuin --locked"
   "coreutils:cargo-binstall" "cargo-binstall coreutils"
   "dumbpipe:cargo" "cargo install dumbpipe --locked"
+  "zsh-patina:cargo" "cargo install --locked zsh-patina"
 
   ## -- dependencies on go --
   "snitch:go" "go install github.com/karol-broda/snitch@latest"

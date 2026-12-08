@@ -8,7 +8,7 @@ local S_PLUGINS=(
        "zsh-completions/zsh-completions.plugin.zsh"
 
         # ~ Inline ghost completions
-        "zsh-autosuggestions/zsh-autosuggestions.zsh || deja/deja.zsh"
+        "zsh-autosuggestions/zsh-autosuggestions.zsh"
 
         # ~ Live completions
         "zsh-autocomplete/zsh-autocomplete.plugin.zsh"
