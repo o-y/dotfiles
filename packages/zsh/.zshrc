@@ -5,6 +5,3 @@ if [[ -n "$ZSH_PROFILE" ]]; then
 else
   source ~/dotfiles/custom/init.zsh
 fi
-
-# bun completions
-[ -s "/Users/zv/.bun/_bun" ] && source "/Users/zv/.bun/_bun"
