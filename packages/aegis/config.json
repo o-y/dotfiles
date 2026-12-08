@@ -32,8 +32,8 @@
   "enableLayoutActionHaptics" : true,
   "enableWallpaperBlur" : false,
   "excludedApps" : [
-    "Aegis",
-    "Finder"
+    "Finder",
+    "Aegis"
   ],
   "excludedBluetoothDevices" : [
     "watch"
