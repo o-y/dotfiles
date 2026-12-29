@@ -12,7 +12,6 @@ _load_compinit() {
     zstyle ':completion:*' list-colors $list_colours '=(#b)(*[^ ])( #-- *)=0=36=38;5;244'
     zstyle :compinstall filename "$PWD"
     zstyle ':completion:*' menu select
-    zstyle ':completion:*' list-cols 1 
 
     # Colour descriptions, messages, warnings, etc.
     zstyle ':completion:*:*:*:*:descriptions' format '%F{yellow}%B%d%b%f'
@@ -100,10 +99,10 @@ gen_cvcv() {
   local vowels=(A E I O U)
   local consonants=(B C D F G H J K L M N P Q R S T V W X Y Z)
 
-  local c1=${consonants[$(( $RANDOM % ${#consonants[@]} ))]}
-  local v1=${vowels[$(( $RANDOM % ${#vowels[@]} ))]}
-  local c2=${consonants[$(( $RANDOM % ${#consonants[@]} ))]}
-  local v2=${vowels[$(( $RANDOM % ${#vowels[@]} ))]}
+  local c1=${consonants[$(( RANDOM % ${#consonants[@]} + 1 ))]}
+  local v1=${vowels[$(( RANDOM % ${#vowels[@]} + 1 ))]}
+  local c2=${consonants[$(( RANDOM % ${#consonants[@]} + 1 ))]}
+  local v2=${vowels[$(( RANDOM % ${#vowels[@]} + 1 ))]}
 
-  echo "${c1}${v1}${c2}${v2}"
+  print -r -- "${c1}${v1}${c2}${v2}"
 }

@@ -1,17 +1,26 @@
 # --- Helpers ---
 
-local device_uname=$(uname)
-
-# Returns success if the file is encrypted via git-crypt
+# Returns success if the file is encrypted via git-crypt (pure Zsh, zero forks)
 _compiler_is_encrypted() {
-  [[ -r "$1" && "$(head -n 1 "$1" 2>/dev/null)" == *GITCRYPT* ]]
+  [[ -r "$1" ]] || return 1
+  local header=""
+  IFS= read -r -u 0 -k 10 header < "$1" 2>/dev/null
+  [[ "$header" == *GITCRYPT* ]]
+}
+
+# Returns success if the file is a standalone executable script (#! shebang)
+_compiler_is_script() {
+  [[ -r "$1" ]] || return 1
+  local header=""
+  IFS= read -r -u 0 -k 2 header < "$1" 2>/dev/null
+  [[ "$header" == "#!" ]]
 }
 
 _compiler_should_skip_platform() {
   local file="$1"
   case "$file" in
-    *.darwin.zsh) [[ "$device_uname" != "Darwin" ]] && return 0 ;;
-    *.linux.zsh)  [[ "$device_uname" != "Linux" ]]  && return 0 ;;
+    *.darwin.zsh) [[ "$OSTYPE" != darwin* ]] && return 0 ;;
+    *.linux.zsh)  [[ "$OSTYPE" != linux* ]]  && return 0 ;;
   esac
   return 1
 }
@@ -24,8 +33,11 @@ _compiler_should_defer() {
 _compiler_process_file() {
   local file="$1" mode="$2"
 
-  if _compiler_is_encrypted "$file" || _compiler_should_skip_platform "$file"; then
-    _compiler_is_encrypted "$file" && skipped_files+=("$file")
+  if _compiler_is_encrypted "$file" || _compiler_is_script "$file"; then
+    skipped_files+=("$file")
+    return
+  fi
+  if _compiler_should_skip_platform "$file"; then
     return
   fi
 
@@ -47,29 +59,28 @@ _compiler_process_file() {
   fi
 }
 
-# Emits a file's content with a header comment, optionally indented.
-# Usage: _compiler_emit_file <file> [indent]
+# Emits a file's content verbatim with a header comment.
+# NOTE: Never indent emitted bodies — indenting corrupts multiline string
+# literals and breaks heredoc terminators under zcompile.
+# Usage: _compiler_emit_file <file>
 _compiler_emit_file() {
-  local file="$1" indent="${2:-}"
+  local file="$1"
   if [[ -r "$file" ]]; then
-    echo "${indent}### > $file"
-    if [[ -n "$indent" ]]; then
-      sed "s/^/${indent}/" "$file"
-    else
-      cat "$file"
-    fi
-    echo ""
+    print -r -- "### > $file"
+    cat "$file"
+    print ""
   else
-    echo "${indent}source \"$file\""
+    print -r -- "source ${(q)file}"
   fi
 }
 
 # --- Main ---
 
 generate_static_loader() {
+  zmodload -F zsh/datetime b:strftime p:EPOCHSECONDS 2>/dev/null
   local output_file="$STATIC_LOADER"
-  local tmp_zsh="${output_file}.tmp"
-  local tmp_zwc="${output_file}.zwc.tmp"
+  local tmp_zsh="${output_file}.tmp.$$"
+  local tmp_zwc="${output_file}.zwc.tmp.$$"
   local sync_files=() sync_post_files=() defer_files=() defer_post_files=() skipped_files=()
 
   for file in "$MODULES_DIR"/dependencies/**/*.zsh(N); do
@@ -79,12 +90,19 @@ generate_static_loader() {
     _compiler_process_file "$file" "defer"
   done
 
+  local stamp=""
+  if (( $+builtins[strftime] )); then
+    strftime -s stamp '%Y-%m-%dT%H:%M:%S%z' "$EPOCHSECONDS"
+  else
+    stamp="$(date)"
+  fi
+
   {
-    echo "### Generated at: $(date)"
+    print -r -- "### Generated at: $stamp"
     cat "${MODULES_DIR:h}/hooks.zsh"
-    echo ""
-    echo "zsh_pre_init"
-    echo ""
+    print ""
+    print -r -- "zsh_pre_init"
+    print ""
 
     for f in "${sync_files[@]}"; do
       _compiler_emit_file "$f"
@@ -95,30 +113,31 @@ generate_static_loader() {
       _compiler_emit_file "$f"
     done
 
-    echo "zsh_post_init"
-    echo ""
+    print -r -- "zsh_post_init"
+    print ""
 
     if (( ${#defer_files} || ${#defer_post_files} )); then
-      echo "_zsh_deferred_load() {"
+      print -r -- "_zsh_deferred_load() {"
       for f in "${defer_files[@]}"; do
-        _compiler_emit_file "$f" "  "
+        _compiler_emit_file "$f"
       done
 
       # Deferred post files are emitted at the absolute end of the deferred block
       for f in "${defer_post_files[@]}"; do
-        _compiler_emit_file "$f" "  "
+        _compiler_emit_file "$f"
       done
-      echo "}"
-      echo "zsh-defer _zsh_deferred_load"
+      print -r -- "}"
+      print -r -- "zsh-defer _zsh_deferred_load"
     fi
-  } > "$tmp_zsh"
+  } >| "$tmp_zsh"
 
   if zcompile "$tmp_zsh"; then
     mv -f "${tmp_zsh}.zwc" "$tmp_zwc"
     mv -f "$tmp_zsh" "$output_file"
     [[ -f "$tmp_zwc" ]] && mv -f "$tmp_zwc" "${output_file}.zwc"
   else
-    echo "Error: zcompile failed for $tmp_zsh" >&2
+    print -u2 -r -- "Error: zcompile failed for $tmp_zsh"
+    rm -f "$tmp_zsh" "${tmp_zsh}.zwc" "$tmp_zwc"
     return 1
   fi
 }
