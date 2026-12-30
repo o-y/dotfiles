@@ -16,6 +16,4 @@
 # fi
 
 # pixi
-if [ -e "$HOME/.pixi/bin" ]; then
-    export PATH="$PATH:$HOME/.pixi/bin"
-fi
+[[ -d "$HOME/.pixi/bin" ]] && path+=("$HOME/.pixi/bin")

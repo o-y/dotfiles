@@ -1,6 +1,9 @@
+# ==============================================================================
+# Prompt Appearance
+# ==============================================================================
+
 setopt PROMPT_SUBST
 
-# Colours
 COLOUR_USR=$'%{\e[38;5;255m%}'
 COLOUR_AT=$'%{\e[38;5;250m%}'
 COLOUR_DIR=$'%{\e[38;5;38m%}'
@@ -10,67 +13,82 @@ COLOUR_DIR_ENV=$'%{\e[38;5;250m%}'
 COLOUR_DEF=$'%{\e[38;5;250m%}'
 NEWLINE=$'\n'
 
-# Defaults
 typeset -g __PROMPT_GIT=""
 typeset -g __PROMPT_PY=""
 typeset -g __PROMPT_DIRENV=""
 
-function _update_prompt_info() {
-    # ============================
-    # Parse Git
-    # ============================
-    local git_branch
-    git_branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
-    if [[ -n "$git_branch" ]]; then
-        __PROMPT_GIT=" [$git_branch]"
-    else
-        __PROMPT_GIT=""
-    fi
+# Variables inside PROMPT are expanded per-prompt via PROMPT_SUBST
+PROMPT="%B${COLOUR_USR}%n${COLOUR_AT}@${COLOUR_USR}%m ${COLOUR_DIR}%~${COLOUR_GIT}\${__PROMPT_GIT}${COLOUR_PY}\${__PROMPT_PY}${COLOUR_DIR_ENV}\${__PROMPT_DIRENV}${COLOUR_DEF}${NEWLINE}~%b "
 
-    # ============================
-    # Parse Python Virtual Env
-    # ============================
-    local env_name=""
-    if [[ -n "$VIRTUAL_ENV" ]]; then
-        env_name=$(basename "$VIRTUAL_ENV")
-    elif [[ -n "$CONDA_DEFAULT_ENV" && -n "$PIXI_PROJECT_NAME" ]]; then
-        env_name="cp:$CONDA_DEFAULT_ENV"
-    elif [[ -n "$CONDA_DEFAULT_ENV" ]]; then
-        env_name="c:$CONDA_DEFAULT_ENV"
-    fi
-    [[ -n "$env_name" ]] && __PROMPT_PY=" [py:$env_name]" || __PROMPT_PY=""
 
-    # ============================
-    # Parse Direnv
-    # ============================
-    [[ -n "$DIRENV_DIFF" ]] && __PROMPT_DIRENV=" [d]" || __PROMPT_DIRENV=""
+# ==============================================================================
+# Segment Providers
+# ==============================================================================
+
+# Reads the current git branch directly from .git/HEAD into $REPLY.
+_prompt_git_branch() {
+  local dir="$PWD" gitdir="" head=""
+
+  while true; do
+    if [[ -d "$dir/.git" ]]; then
+      gitdir="$dir/.git"
+      break
+    elif [[ -f "$dir/.git" ]]; then
+      IFS= read -r gitdir < "$dir/.git" 2>/dev/null
+      if [[ "$gitdir" == "gitdir: "* ]]; then
+        gitdir="${gitdir#gitdir: }"
+        [[ "$gitdir" != /* ]] && gitdir="$dir/$gitdir"
+        break
+      fi
+      return 1
+    fi
+    [[ "$dir" == "/" || -z "$dir" ]] && return 1
+    dir="${dir:h}"
+  done
+
+  [[ -r "$gitdir/HEAD" ]] || return 1
+  IFS= read -r head < "$gitdir/HEAD" 2>/dev/null || return 1
+
+  if [[ "$head" == "ref: refs/heads/"* ]]; then
+    REPLY="${head#ref: refs/heads/}"
+  elif [[ "$head" == "ref: "* ]]; then
+    REPLY="${head#ref: }"
+  elif [[ -n "$head" ]]; then
+    REPLY="HEAD"
+  else
+    return 1
+  fi
 }
 
-function precmd() {
-    # Invalidate stale state immediately to prevent ghost data 
-    # when changing directories rapidly while the worker is queued
+_update_prompt_info() {
+  # Git branch
+  local REPLY=""
+  if _prompt_git_branch; then
+    __PROMPT_GIT=" [$REPLY]"
+  else
     __PROMPT_GIT=""
-    __PROMPT_PY=""
-    __PROMPT_DIRENV=""
+  fi
 
-    PROMPT='%B'
-    PROMPT+="${COLOUR_USR}%n"
-    PROMPT+="${COLOUR_AT}@"
-    PROMPT+="${COLOUR_USR}%m"
-    PROMPT+=" ${COLOUR_DIR}%~"
+  # Python virtual environment
+  local env_name=""
+  if [[ -n "$VIRTUAL_ENV" ]]; then
+    env_name="${VIRTUAL_ENV:t}"
+  elif [[ -n "$CONDA_DEFAULT_ENV" && -n "$PIXI_PROJECT_NAME" ]]; then
+    env_name="cp:$CONDA_DEFAULT_ENV"
+  elif [[ -n "$CONDA_DEFAULT_ENV" ]]; then
+    env_name="c:$CONDA_DEFAULT_ENV"
+  fi
+  [[ -n "$env_name" ]] && __PROMPT_PY=" [py:$env_name]" || __PROMPT_PY=""
 
-    PROMPT+="${COLOUR_GIT}\${__PROMPT_GIT}"
-    PROMPT+="${COLOUR_PY}\${__PROMPT_PY}"
-    PROMPT+="${COLOUR_DIR_ENV}\${__PROMPT_DIRENV}"
+  # Direnv
+  [[ -n "$DIRENV_DIFF" ]] && __PROMPT_DIRENV=" [d]" || __PROMPT_DIRENV=""
+}
 
-    PROMPT+="${COLOUR_DEF}${NEWLINE}"
-    PROMPT+='~%b '
 
-    export PROMPT
+# ==============================================================================
+# Hook
+# ==============================================================================
 
-    if (( $+functions[zsh-defer] )); then
-        zsh-defer -m _update_prompt_info
-    else
-        _update_prompt_info
-    fi
+precmd() {
+  _update_prompt_info
 }

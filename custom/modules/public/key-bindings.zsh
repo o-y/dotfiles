@@ -2,14 +2,23 @@
 ### SETUP
 ##########
 
-# Unset TTY control characters inside tmux to allow custom keybindings
-# to work. This prevents the terminal driver from intercepting keys
-# like Ctrl-Z (suspend) before they reach the zsh line editor.
+# Unset TTY control characters to allow custom keybindings (Ctrl-S/Q/Z/O).
+# Applied once on initial load and once in precmd (outside ZLE) so Zsh
+# updates its saved shttyinfo permanently.
+_zsh_apply_stty_once() {
+  [[ -t 0 ]] && stty stop undef start undef susp undef flush undef 2>/dev/null
+  precmd_functions=(${precmd_functions:#_zsh_apply_stty_once})
+}
+_zsh_apply_stty() {
+  [[ -t 0 ]] && stty stop undef start undef susp undef flush undef 2>/dev/null
+  precmd_functions+=(_zsh_apply_stty_once)
+}
+_zsh_on_idle _zsh_apply_stty
 
-# TODO work out whether this should be conditioned...
-# if [[ -n "$TMUX" ]]; then
-stty stop undef start undef susp undef flush undef  # Free up Ctrl-S/Q/Z/O
-# fi
+# Standard terminfo navigation key bindings
+[[ -n "${terminfo[kdch1]-}" ]] && bindkey "$terminfo[kdch1]" delete-char
+[[ -n "${terminfo[khome]-}" ]] && bindkey "$terminfo[khome]" beginning-of-line
+[[ -n "${terminfo[kend]-}" ]]  && bindkey "$terminfo[kend]"  end-of-line
 
 # Ensure precmds are run after cd
 fzf-redraw-prompt() {

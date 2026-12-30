@@ -412,3 +412,4 @@ _ghostty_deferred_init() {
 }
 
 _entrypoint
+(( $+functions[_ghostty_deferred_init] )) && _ghostty_deferred_init

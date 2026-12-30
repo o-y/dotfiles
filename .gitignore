@@ -133,3 +133,6 @@ Temporary Items
 
 ### NodeJs ###
 node_modules/
+
+# Compiled zsh bytecode caches
+*.zwc

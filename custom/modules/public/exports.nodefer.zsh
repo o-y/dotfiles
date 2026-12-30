@@ -1,38 +1,76 @@
-#### Required by some TUI apps
-# NOTE: This is now handled by Ghostty which forwards this variable to remotes as well.
-# If commands such as 'clear' start failing, this is probably because the terminfo is
-# missing, in which case, try running:
-# TERMINFO="/Applications/Ghostty.app/Contents/Resources/terminfo" infocmp -x xterm-ghostty | tic -x -
-export TERM=xterm-ghostty
+# ==============================================================================
+# Environment
+# ==============================================================================
 
-#### Editor
+# Terminal capabilities (forwarded by Ghostty; if `clear` fails on a remote, run:
+# TERMINFO="/Applications/Ghostty.app/Contents/Resources/terminfo" infocmp -x xterm-ghostty | tic -x -)
+export TERM="xterm-ghostty"
+export TERMINFO="/usr/share/terminfo"
+
 export EDITOR="nvim"
+export GPG_TTY="$TTY"
 
-#### GPG
-export GPG_TTY=$(tty)
+# Bind autosuggestion widgets once rather than re-binding on every precmd
+export ZSH_AUTOSUGGEST_MANUAL_REBIND=1
 
-#### Required for Conda which overrides clear - https://askubuntu.com/a/1402408
-export TERMINFO=/usr/share/terminfo
 
-setopt AUTO_PUSHD              # Make cd push the old directory onto the directory stack
-setopt PUSHD_IGNORE_DUPS       # Do not push multiple copies of the same directory onto the stack
-setopt PUSHD_SILENT            # Do not print the directory stack after pushd or popd
-setopt NO_BEEP                 # Disable terminal bell on ZLE errors
+# ==============================================================================
+# History & Shell Options
+# ==============================================================================
 
-#### Zsh History
-HISTFILE=~/.zsh_history
+HISTFILE="$HOME/.zsh_history"
+HISTSIZE=1000000
+SAVEHIST=1000000
 
-setopt EXTENDED_HISTORY         # Record timestamp and execution duration in $HISTFILE
-setopt APPEND_HISTORY           # Append to $HISTFILE rather than overwriting it
-setopt INC_APPEND_HISTORY       # Write each command to $HISTFILE immediately on Enter
-setopt INTERACTIVE_COMMENTS     # Allow '#' comments inside interactive terminal sessions
-setopt HIST_IGNORE_SPACE        # Do not record commands that start with a leading space
+setopt AUTO_PUSHD               # Push old directory onto stack on cd
+setopt PUSHD_IGNORE_DUPS        # Omit duplicate entries from directory stack
+setopt PUSHD_SILENT             # Do not print directory stack after pushd/popd
+setopt AUTOCD                   # Change directory by typing a bare path
+setopt NO_BEEP                  # Disable terminal bell on ZLE errors
 
-HISTSIZE=1000000 # In-memory per-session state
-SAVEHIST=1000000 # Number of entries to save in ~/.zsh_history
+setopt EXTENDED_HISTORY         # Record command timestamps and durations
+setopt APPEND_HISTORY           # Append to HISTFILE rather than overwriting
+setopt INC_APPEND_HISTORY       # Write each command to HISTFILE immediately
+setopt HIST_IGNORE_SPACE        # Ignore commands prefixed with a space
+setopt INTERACTIVE_COMMENTS     # Allow '#' comments in interactive shells
 
-#### CD'ing
-setopt autocd
 
-#### Don't error on comments in the interactive shell
-setopt INTERACTIVE_COMMENTS
+# ==============================================================================
+# PATH & fpath
+# ==============================================================================
+
+typeset -gU path fpath
+
+# Homebrew (ensure /opt/homebrew/bin precedes /usr/bin)
+if [[ -d "/opt/homebrew" ]]; then
+  if [[ -z "${HOMEBREW_PREFIX-}" ]]; then
+    export HOMEBREW_PREFIX="/opt/homebrew"
+    export HOMEBREW_CELLAR="/opt/homebrew/Cellar"
+    export HOMEBREW_REPOSITORY="/opt/homebrew"
+    [[ -n "${MANPATH-}" ]] && export MANPATH=":${MANPATH#:}"
+    export INFOPATH="/opt/homebrew/share/info:${INFOPATH:-}"
+  fi
+  fpath=("/opt/homebrew/share/zsh/site-functions" $fpath)
+  path=("/opt/homebrew/bin" "/opt/homebrew/sbin" $path)
+fi
+
+# User & tool binaries
+path+=(
+  "$HOME/.cargo/bin"(N-/)
+  "$HOME/go/bin"(N-/)
+  "$HOME/.local/bin"(N-/)
+  "$HOME/.bun/bin"(N-/)
+  "$HOME/.pixi/bin"(N-/)
+  "$HOME/.radicle/bin"(N-/)
+  "/usr/local/bin"(N-/)
+  "$HOME/.antigravity/antigravity/bin"(N-/)
+  "/Applications/Visual Studio Code.app/Contents/Resources/app/bin"(N-/)
+)
+
+# Completion search paths (populated before compinit)
+fpath+=(
+  "$HOME/dotfiles/custom/static/fpath"(N-/)
+  "$HOME/dotfiles/custom/static/zsh-custom/plugins/zsh-completions/src"(N-/)
+  "${ZSH_FPATH_CACHE_DIR:-$HOME/.cache/zsh-fpath}"(N-/)
+  "$HOME/.bun"(N-/)
+)
