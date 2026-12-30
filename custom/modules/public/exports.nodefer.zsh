@@ -2,13 +2,12 @@
 # Environment
 # ==============================================================================
 
-# Terminal capabilities (forwarded by Ghostty; if `clear` fails on a remote, run:
-# TERMINFO="/Applications/Ghostty.app/Contents/Resources/terminfo" infocmp -x xterm-ghostty | tic -x -)
-export TERM="xterm-ghostty"
-export TERMINFO="/usr/share/terminfo"
+# Preserve terminal-provided TERM and TERMINFO (e.g. tmux-256color or Ghostty's
+# bundled terminfo); only supply a safe default when TERM is unset.
+[[ -n "${TERM-}" ]] || export TERM="xterm-256color"
 
 export EDITOR="nvim"
-export GPG_TTY="$TTY"
+[[ -n "${TTY-}" ]] && export GPG_TTY="$TTY"
 
 # Bind autosuggestion widgets once rather than re-binding on every precmd
 export ZSH_AUTOSUGGEST_MANUAL_REBIND=1
@@ -18,7 +17,6 @@ export ZSH_AUTOSUGGEST_MANUAL_REBIND=1
 # History & Shell Options
 # ==============================================================================
 
-HISTFILE="$HOME/.zsh_history"
 HISTSIZE=1000000
 SAVEHIST=1000000
 
@@ -30,7 +28,7 @@ setopt NO_BEEP                  # Disable terminal bell on ZLE errors
 
 setopt EXTENDED_HISTORY         # Record command timestamps and durations
 setopt APPEND_HISTORY           # Append to HISTFILE rather than overwriting
-setopt INC_APPEND_HISTORY       # Write each command to HISTFILE immediately
+setopt INC_APPEND_HISTORY_TIME  # Write commands with duration once finished
 setopt HIST_IGNORE_SPACE        # Ignore commands prefixed with a space
 setopt INTERACTIVE_COMMENTS     # Allow '#' comments in interactive shells
 
@@ -41,18 +39,32 @@ setopt INTERACTIVE_COMMENTS     # Allow '#' comments in interactive shells
 
 typeset -gU path fpath
 
-# Homebrew (ensure /opt/homebrew/bin precedes /usr/bin)
-if [[ -d "/opt/homebrew" ]]; then
-  if [[ -z "${HOMEBREW_PREFIX-}" ]]; then
-    export HOMEBREW_PREFIX="/opt/homebrew"
-    export HOMEBREW_CELLAR="/opt/homebrew/Cellar"
-    export HOMEBREW_REPOSITORY="/opt/homebrew"
-    [[ -n "${MANPATH-}" ]] && export MANPATH=":${MANPATH#:}"
-    export INFOPATH="/opt/homebrew/share/info:${INFOPATH:-}"
+# Homebrew (Apple Silicon, Linuxbrew, or Intel macOS)
+() {
+  local brew_prefix=""
+  if [[ -d "/opt/homebrew" ]]; then
+    brew_prefix="/opt/homebrew"
+  elif [[ -d "/home/linuxbrew/.linuxbrew" ]]; then
+    brew_prefix="/home/linuxbrew/.linuxbrew"
+  elif [[ -d "/usr/local/Homebrew" ]]; then
+    brew_prefix="/usr/local"
   fi
-  fpath=("/opt/homebrew/share/zsh/site-functions" $fpath)
-  path=("/opt/homebrew/bin" "/opt/homebrew/sbin" $path)
-fi
+  [[ -n "$brew_prefix" ]] || return 0
+
+  if [[ -z "${HOMEBREW_PREFIX-}" ]]; then
+    export HOMEBREW_PREFIX="$brew_prefix"
+    export HOMEBREW_CELLAR="$brew_prefix/Cellar"
+    if [[ -d "$brew_prefix/Homebrew" ]]; then
+      export HOMEBREW_REPOSITORY="$brew_prefix/Homebrew"
+    else
+      export HOMEBREW_REPOSITORY="$brew_prefix"
+    fi
+    [[ -n "${MANPATH-}" ]] && export MANPATH=":${MANPATH#:}"
+    export INFOPATH="$brew_prefix/share/info:${INFOPATH:-}"
+  fi
+  fpath=("$brew_prefix/share/zsh/site-functions" $fpath)
+  path=("$brew_prefix/bin" "$brew_prefix/sbin" $path)
+}
 
 # User & tool binaries
 path+=(
@@ -67,10 +79,15 @@ path+=(
   "/Applications/Visual Studio Code.app/Contents/Resources/app/bin"(N-/)
 )
 
-# Completion search paths (populated before compinit)
-fpath+=(
-  "$HOME/dotfiles/custom/static/fpath"(N-/)
-  "$HOME/dotfiles/custom/static/zsh-custom/plugins/zsh-completions/src"(N-/)
-  "${ZSH_FPATH_CACHE_DIR:-$HOME/.cache/zsh-fpath}"(N-/)
-  "$HOME/.bun"(N-/)
-)
+# Completion search paths (prepend ahead of system defaults so custom/newer
+# completions take precedence; include cache dir unconditionally for first boot)
+() {
+  local custom_dir="${${_DOTFILES_INIT_SCRIPT:+${_DOTFILES_INIT_SCRIPT:h}}:-$HOME/dotfiles/custom}"
+  fpath=(
+    "$custom_dir/static/fpath"(N-/)
+    "$custom_dir/static/zsh-custom/plugins/zsh-completions/src"(N-/)
+    "${ZSH_FPATH_CACHE_DIR:-$HOME/.cache/zsh-fpath}"
+    "$HOME/.bun"(N-/)
+    $fpath
+  )
+}

@@ -27,14 +27,15 @@ PROMPT="%B${COLOUR_USR}%n${COLOUR_AT}@${COLOUR_USR}%m ${COLOUR_DIR}%~${COLOUR_GI
 
 # Reads the current git branch directly from .git/HEAD into $REPLY.
 _prompt_git_branch() {
-  local dir="$PWD" gitdir="" head=""
+  local dir="${PWD:P}" gitdir="" head=""
 
   while true; do
     if [[ -d "$dir/.git" ]]; then
       gitdir="$dir/.git"
       break
-    elif [[ -f "$dir/.git" ]]; then
-      IFS= read -r gitdir < "$dir/.git" 2>/dev/null
+    elif [[ -f "$dir/.git" && -r "$dir/.git" ]]; then
+      IFS= read -r gitdir 2>/dev/null < "$dir/.git" || [[ -n "$gitdir" ]] || return 1
+      gitdir="${gitdir%$'\r'}"
       if [[ "$gitdir" == "gitdir: "* ]]; then
         gitdir="${gitdir#gitdir: }"
         [[ "$gitdir" != /* ]] && gitdir="$dir/$gitdir"
@@ -47,7 +48,8 @@ _prompt_git_branch() {
   done
 
   [[ -r "$gitdir/HEAD" ]] || return 1
-  IFS= read -r head < "$gitdir/HEAD" 2>/dev/null || return 1
+  IFS= read -r head 2>/dev/null < "$gitdir/HEAD" || [[ -n "$head" ]] || return 1
+  head="${head%$'\r'}"
 
   if [[ "$head" == "ref: refs/heads/"* ]]; then
     REPLY="${head#ref: refs/heads/}"
@@ -61,27 +63,27 @@ _prompt_git_branch() {
 }
 
 _update_prompt_info() {
-  # Git branch
+  # Git branch (escape '%' so branch names cannot inject prompt sequences)
   local REPLY=""
   if _prompt_git_branch; then
-    __PROMPT_GIT=" [$REPLY]"
+    __PROMPT_GIT=" [${REPLY//\%/%%}]"
   else
     __PROMPT_GIT=""
   fi
 
   # Python virtual environment
   local env_name=""
-  if [[ -n "$VIRTUAL_ENV" ]]; then
+  if [[ -n "${VIRTUAL_ENV-}" ]]; then
     env_name="${VIRTUAL_ENV:t}"
-  elif [[ -n "$CONDA_DEFAULT_ENV" && -n "$PIXI_PROJECT_NAME" ]]; then
+  elif [[ -n "${CONDA_DEFAULT_ENV-}" && -n "${PIXI_PROJECT_NAME-}" ]]; then
     env_name="cp:$CONDA_DEFAULT_ENV"
-  elif [[ -n "$CONDA_DEFAULT_ENV" ]]; then
+  elif [[ -n "${CONDA_DEFAULT_ENV-}" ]]; then
     env_name="c:$CONDA_DEFAULT_ENV"
   fi
-  [[ -n "$env_name" ]] && __PROMPT_PY=" [py:$env_name]" || __PROMPT_PY=""
+  [[ -n "$env_name" ]] && __PROMPT_PY=" [py:${env_name//\%/%%}]" || __PROMPT_PY=""
 
   # Direnv
-  [[ -n "$DIRENV_DIFF" ]] && __PROMPT_DIRENV=" [d]" || __PROMPT_DIRENV=""
+  [[ -n "${DIRENV_DIFF-}" ]] && __PROMPT_DIRENV=" [d]" || __PROMPT_DIRENV=""
 }
 
 
@@ -89,6 +91,5 @@ _update_prompt_info() {
 # Hook
 # ==============================================================================
 
-precmd() {
-  _update_prompt_info
-}
+typeset -gaU precmd_functions
+precmd_functions+=(_update_prompt_info)

@@ -35,9 +35,14 @@
 # builtins with `builtin` to avoid accidentally invoking user-defined functions.
 # We avoid `function` reserved word as an additional defensive measure.
 
+# Only activate inside Ghostty outside tmux, and never double-initialize
+# (Ghostty's built-in shell integration already sets $_ghostty_state).
+[[ -n "${GHOSTTY_RESOURCES_DIR-}" || "${TERM_PROGRAM-}" == "ghostty" ]] && [[ -z "${TMUX-}" ]] || return 0
+(( ! $+_ghostty_state )) || return 0
+
 # Note that updating options with `builtin emulate -L zsh` affects the global options
 # if it's called outside of a function. So nearly all code has to be in functions.
-_entrypoint() {
+_ghostty_entrypoint() {
     builtin emulate -L zsh -o no_warn_create_global -o no_aliases
 
     [[ -o interactive ]]              || builtin return 0  # non-interactive shell
@@ -411,5 +416,10 @@ _ghostty_deferred_init() {
     builtin unfunction _ghostty_deferred_init
 }
 
-_entrypoint
-(( $+functions[_ghostty_deferred_init] )) && _ghostty_deferred_init
+_ghostty_entrypoint
+builtin unfunction _ghostty_entrypoint 2>/dev/null
+if (( ${precmd_functions[(Ie)_ghostty_deferred_init]:-0} )); then
+  _ghostty_deferred_init
+else
+  builtin unfunction _ghostty_deferred_init 2>/dev/null
+fi

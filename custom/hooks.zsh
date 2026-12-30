@@ -22,17 +22,17 @@ _zsh_defer_stage_idle() {
 # ==============================================================================
 
 _load_compinit() {
-  setopt local_options extended_glob
+  emulate -L zsh -o extended_glob
 
   zstyle ':completion:*' completer _expand _complete _ignored _correct _approximate
 
   # Colour the completion lists; fall back to a custom palette when LS_COLORS is unset
-  local -a list_colours=(${(s.:.)LS_COLORS})
+  local -a list_colours=(${(s.:.)LS_COLORS-})
   (( $#list_colours )) || list_colours=('di=38;5;38' 'ln=36' 'ex=32' 'so=35' 'pi=33' 'bd=33' 'cd=33')
 
   # Colour completions and dim descriptions (e.g. 'add  -- add file contents')
-  zstyle ':completion:*' list-colors $list_colours '=(#b)(*[^ ])( #-- *)=0=36=38;5;244'
-  zstyle :compinstall filename "$PWD"
+  zstyle ':completion:*' list-colors "${list_colours[@]}" '=(#b)(*[^ ])( #-- *)=0=36=38;5;244'
+  zstyle :compinstall filename "${ZDOTDIR:-$HOME}/.zshrc"
   zstyle ':completion:*' menu select
 
   # Colour descriptions, messages, and warnings
@@ -50,6 +50,7 @@ _load_compinit() {
 
   # Rescan fpath for new completions at most once every 24 hours
   local zwc_file="${ZDOTDIR:-$HOME}/.zcompdump"
+  typeset -g ZSH_COMPDUMP="$zwc_file"
   if [[ -n "$zwc_file"(#qN.mh-24) ]]; then
     compinit -C -d "$zwc_file"
   else
@@ -60,11 +61,13 @@ _load_compinit() {
   fi
 
   # Replay queued compdefs
-  local cmd
-  for cmd in "${_comp_def_queue[@]}"; do
-    eval "compdef $cmd"
-  done
-  unset _comp_def_queue
+  if (( ${+_comp_def_queue} )); then
+    local cmd
+    for cmd in "${_comp_def_queue[@]}"; do
+      eval "compdef $cmd"
+    done
+    unset _comp_def_queue
+  fi
 }
 
 
@@ -79,45 +82,10 @@ zsh_pre_init() {
   compdef() {
     _comp_def_queue+=("${(j: :)${(q)@}}")
   }
-
-  # Enter tmux early before full PATH initialization when opt-in flag exists
-  if [[ -e "$HOME/.execute-tmux-on-init" ]]; then
-    if [[ -x "/opt/homebrew/bin/tmux" ]]; then
-      start_tmux "/opt/homebrew/bin/tmux"
-    elif (( $+commands[tmux] )); then
-      start_tmux "$commands[tmux]"
-    fi
-  fi
 }
 
 # Called after synchronous modules are sourced.
 zsh_post_init() {
   (( $+functions[_zsh_refresh_completion_caches] )) && _zsh_on_idle _zsh_refresh_completion_caches
   (( $+functions[_zsh_check_stale_loader] ))        && _zsh_on_idle _zsh_check_stale_loader
-}
-
-
-# ==============================================================================
-# Tmux Auto-Attach Helpers
-# ==============================================================================
-
-start_tmux() {
-  [[ -n "$TMUX" ]] && return 0
-  [[ "$TERM_PROGRAM" == "vscode" || "$TERMINAL_EMULATOR" == "JetBrains-JediTerm" ]] && return 0
-
-  "$1" new-session -s "$(gen_cvcv)"
-
-  [[ -e "$HOME/.kill-session-on-tmux-exit" ]] && exit
-}
-
-gen_cvcv() {
-  local -a vowels=(A E I O U)
-  local -a consonants=(B C D F G H J K L M N P Q R S T V W X Y Z)
-
-  local c1=${consonants[$(( RANDOM % ${#consonants} + 1 ))]}
-  local v1=${vowels[$(( RANDOM % ${#vowels} + 1 ))]}
-  local c2=${consonants[$(( RANDOM % ${#consonants} + 1 ))]}
-  local v2=${vowels[$(( RANDOM % ${#vowels} + 1 ))]}
-
-  print -r -- "${c1}${v1}${c2}${v2}"
 }
