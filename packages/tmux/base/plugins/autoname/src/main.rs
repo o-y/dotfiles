@@ -14,6 +14,8 @@ pub enum RetrieveTarget {
     BottombarFormatted,
     #[value(name = "bottombar_pill")]
     BottombarPill,
+    #[value(name = "bottombar_minimal")]
+    BottombarMinimal,
     #[value(name = "session_formatted")]
     SessionFormatted,
     #[value(name = "session_pill")]
@@ -30,6 +32,8 @@ pub enum RetrieveTarget {
     TabPillActive,
     #[value(name = "tab_pill_inactive")]
     TabPillInactive,
+    #[value(name = "tab_bar")]
+    TabBar,
     #[value(name = "vcs_icon")]
     VcsIcon,
     #[value(name = "vcs_branch")]
@@ -109,6 +113,29 @@ pub struct Args {
     pub pane_pid: Option<u32>,
 
     #[arg(
+        long = "pane-active",
+        default_value = "0",
+        help = "Whether the target pane is active (#{pane_active}: 1/0)"
+    )]
+    pub pane_active: String,
+
+    #[arg(
+        long = "max-width",
+        allow_hyphen_values = true,
+        help = "Available cell width budget for tab_bar rendering (omit or 0 for unlimited)"
+    )]
+    pub max_width: Option<i32>,
+
+    #[arg(
+        long = "tab",
+        num_args = 6,
+        action = clap::ArgAction::Append,
+        value_names = ["INDEX", "ACTIVE", "PANES", "PROC", "DIR", "TITLE"],
+        help = "Window metadata tuple for tab_bar (repeatable: idx active panes p=... d=... t=...)"
+    )]
+    pub tabs: Vec<String>,
+
+    #[arg(
         short = 'r',
         long,
         help = "Defines what metadata should be retrieved given the process name and directory"
@@ -148,6 +175,20 @@ fn main() {
         | RetrieveTarget::VcsPill => {
             println!("{}", vcs::output::render(args.retrieve, &args.working_directory));
         }
+        RetrieveTarget::BottombarMinimal => {
+            let app_config = config::parser::AppConfig::load_or_default();
+            let active = bottombar::minimal::parse_pane_active(&args.pane_active);
+            println!(
+                "{}",
+                bottombar::minimal::render(
+                    &args.process_name,
+                    &args.working_directory,
+                    &args.pane_title,
+                    active,
+                    &app_config
+                )
+            );
+        }
         RetrieveTarget::BottombarFormatted | RetrieveTarget::BottombarPill => {
             println!(
                 "{}",
@@ -157,6 +198,19 @@ fn main() {
                     &args.working_directory,
                     &args.process_name
                 )
+            );
+        }
+        RetrieveTarget::TabBar => {
+            let app_config = config::parser::AppConfig::load_or_default();
+            let entries = tabs::bar::parse_tab_entries(&args.tabs);
+            let max_width = match args.max_width {
+                None | Some(0) => 0,
+                Some(n) if n < 0 => 1,
+                Some(n) => n as usize,
+            };
+            println!(
+                "{}",
+                tabs::bar::render(&entries, max_width, &app_config)
             );
         }
         RetrieveTarget::TabIcon

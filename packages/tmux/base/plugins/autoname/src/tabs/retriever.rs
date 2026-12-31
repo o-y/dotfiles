@@ -14,6 +14,16 @@ pub struct TabAppearance {
     pub name_formatted: String,
 }
 
+/// Optional constraints controlling progressive label compression in the adaptive tab bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TabRenderOptions {
+    /// Maximum display width (in terminal cells) for individual directory/process labels.
+    /// `None` renders full, untruncated labels.
+    pub max_label_width: Option<usize>,
+    /// When `true`, combined `dir › proc` tabs collapse to process-only (`proc`).
+    pub drop_dir_context: bool,
+}
+
 impl TabAppearance {
     /// Computes the tab appearance based on the process name, working directory, pane count, pane title, and app config.
     pub fn compute(
@@ -23,11 +33,30 @@ impl TabAppearance {
         pane_title: &str,
         config: &AppConfig,
     ) -> Self {
+        Self::compute_with_options(
+            process_name,
+            working_directory,
+            pane_count,
+            pane_title,
+            config,
+            TabRenderOptions::default(),
+        )
+    }
+
+    /// Computes the tab appearance with optional adaptive width/context constraints.
+    pub fn compute_with_options(
+        process_name: &str,
+        working_directory: &str,
+        pane_count: u8,
+        pane_title: &str,
+        config: &AppConfig,
+        opts: TabRenderOptions,
+    ) -> Self {
         let working_dir = Path::new(working_directory);
         let ctx = TemplateContext::new(working_dir, process_name, pane_title);
 
-        let render_mode = RenderMode::determine(config, working_dir, process_name);
-        let mut appearance = render_mode.render(&ctx, config);
+        let render_mode = RenderMode::determine(config, working_dir, process_name, opts);
+        let mut appearance = render_mode.render(&ctx, config, opts);
 
         let decorators: &[&dyn TabDecorator] = &[&MultiPaneBadgeDecorator];
         for decorator in decorators {
@@ -112,26 +141,38 @@ enum RenderMode<'a> {
 }
 
 impl<'a> RenderMode<'a> {
-    pub fn determine(config: &'a AppConfig, working_dir: &Path, process_name: &str) -> Self {
+    pub fn determine(
+        config: &'a AppConfig,
+        working_dir: &Path,
+        process_name: &str,
+        opts: TabRenderOptions,
+    ) -> Self {
         let dir_info = config.find_directory(working_dir);
         let proc_info = config.find_process(process_name);
         let is_ignored = proc_info.map(|p| p.is_ignored()).unwrap_or(false);
 
         match (dir_info, is_ignored) {
             (_, true) => Self::DirectoryOnly { dir: dir_info },
-            (Some(dir), false) if dir.should_show_process_context() => {
+            (Some(dir), false) if dir.should_show_process_context() && !opts.drop_dir_context => {
                 Self::CombinedContext { dir, proc: proc_info }
             }
             (_, false) => Self::ProcessOnly { proc: proc_info },
         }
     }
 
-    pub fn render(&self, ctx: &TemplateContext, config: &AppConfig) -> BaseAppearance {
+    pub fn render(&self, ctx: &TemplateContext, config: &AppConfig, opts: TabRenderOptions) -> BaseAppearance {
         match self {
-            Self::DirectoryOnly { dir } => render_directory_only(*dir, ctx, config),
-            Self::CombinedContext { dir, proc } => render_combined_context(dir, *proc, ctx, config),
-            Self::ProcessOnly { proc } => render_process_only(*proc, ctx, config),
+            Self::DirectoryOnly { dir } => render_directory_only(*dir, ctx, config, opts),
+            Self::CombinedContext { dir, proc } => render_combined_context(dir, *proc, ctx, config, opts),
+            Self::ProcessOnly { proc } => render_process_only(*proc, ctx, config, opts),
         }
+    }
+}
+
+fn maybe_truncate(label: String, max_width: Option<usize>) -> String {
+    match max_width {
+        Some(limit) => crate::tabs::bar::truncate_to_width(&label, limit),
+        None => label,
     }
 }
 
@@ -139,8 +180,9 @@ fn render_directory_only(
     dir: Option<&DirectoryInfo>,
     ctx: &TemplateContext,
     config: &AppConfig,
+    opts: TabRenderOptions,
 ) -> BaseAppearance {
-    let (dir_name, icon, colour, text_col, bold) = match dir {
+    let (raw_dir_name, icon, colour, text_col, bold) = match dir {
         Some(dir_info) => (
             dir_info.resolve_tab_name(ctx.working_dir, ctx),
             if dir_info.icon().is_empty() {
@@ -172,6 +214,7 @@ fn render_directory_only(
         ),
     };
 
+    let dir_name = maybe_truncate(raw_dir_name, opts.max_label_width);
     let name_formatted = format_text(&dir_name, Some(&text_col), bold);
     BaseAppearance {
         icon: icon.clone(),
@@ -192,8 +235,9 @@ fn render_process_only(
     proc: Option<&ProcessInfo>,
     ctx: &TemplateContext,
     config: &AppConfig,
+    opts: TabRenderOptions,
 ) -> BaseAppearance {
-    let (name, icon, colour, text_col, bold) = match proc {
+    let (raw_name, icon, colour, text_col, bold) = match proc {
         Some(proc_info) => (
             proc_info.resolve_tab_name(ctx.process_name, ctx.pane_title, ctx),
             proc_info.icon().to_string(),
@@ -218,6 +262,7 @@ fn render_process_only(
         ),
     };
 
+    let name = maybe_truncate(raw_name, opts.max_label_width);
     let name_formatted = format_text(&name, Some(&text_col), bold);
     BaseAppearance {
         icon: icon.clone(),
@@ -239,11 +284,14 @@ fn render_combined_context(
     proc: Option<&ProcessInfo>,
     ctx: &TemplateContext,
     config: &AppConfig,
+    opts: TabRenderOptions,
 ) -> BaseAppearance {
-    let dir_name = dir.resolve_tab_name(ctx.working_dir, ctx);
-    let proc_name = proc
-        .map(|p| p.resolve_tab_name(ctx.process_name, ctx.pane_title, ctx))
-        .unwrap_or_else(|| ctx.process_name.to_string());
+    let dir_name = maybe_truncate(dir.resolve_tab_name(ctx.working_dir, ctx), opts.max_label_width);
+    let proc_name = maybe_truncate(
+        proc.map(|p| p.resolve_tab_name(ctx.process_name, ctx.pane_title, ctx))
+            .unwrap_or_else(|| ctx.process_name.to_string()),
+        opts.max_label_width,
+    );
 
     let proc_icon = proc
         .map(|p| p.icon().to_string())

@@ -43,6 +43,35 @@ fg = "#a6adc8"
 bold = false
 
 # =====================================================================
+# Minimal Bottom Bar (Split Pane Focus Pill)
+# =====================================================================
+[bottombar.minimal.active]
+icon = "●"
+bg = "blue"
+fg = "#1c2433"
+path_colour = "#c6d0f5"
+border_colour = "blue"
+bold = true
+
+[bottombar.minimal.inactive]
+icon = "○"
+fg = "#58627a"
+border_colour = "#283145"
+
+# =====================================================================
+# Adaptive Tab Bar & Overflow Pills
+# =====================================================================
+[tabs.bar]
+max_inactive_width = 14
+compact_inactive_width = 10
+tight_inactive_width = 8
+overflow_bg = "#383e56"
+overflow_fg = "#c6d0f5"
+overflow_accent = "#8caaee"
+left_icon = ""
+right_icon = ""
+
+# =====================================================================
 # Custom Directory Rules
 # =====================================================================
 [[directories.rules]]

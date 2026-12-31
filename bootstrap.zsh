@@ -111,6 +111,7 @@ stows_common=(
   "ghostty/base:~/.config/ghostty"
   "ghostty/themes:~/.config/ghostty/themes"
   "ghostty/shaders:~/.config/ghostty/shaders"
+  "ghostty/overrides:~/.config/ghostty/overrides"
   # ghostty/linux and ghostty/macos are conditionally stowed
   # and contain files named "platform-config" which are
   # sourced by ghostty (if they exist).

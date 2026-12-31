@@ -13,21 +13,25 @@ COMMON_SRCS := \
 	common/ui.c \
 	common/tmux_api.c
 
-APP_SRCS := \
-	main.c \
-	$(COMMON_SRCS) \
+FEATURE_SRCS := \
 	picker/picker.c \
 	persist/persist.c \
 	notify/notify.c \
-	purgatory/purgatory.c
+	purgatory/purgatory.c \
+	home/scene.c \
+	home/home.c
+
+HEADERS := $(wildcard common/*.h */*.h)
+
+APP_SRCS := \
+	main.c \
+	$(COMMON_SRCS) \
+	$(FEATURE_SRCS)
 
 TEST_SRCS := \
 	tests/test_main.c \
 	$(COMMON_SRCS) \
-	picker/picker.c \
-	persist/persist.c \
-	notify/notify.c \
-	purgatory/purgatory.c
+	$(FEATURE_SRCS)
 
 .PHONY: all build test clean
 
@@ -38,7 +42,7 @@ build: $(TARGET)
 $(BUILD):
 	@mkdir -p $(BUILD)
 
-$(TARGET): $(APP_SRCS) common/strbuf.h common/screen.h common/term.h common/theme.h common/ui.h common/tmux_api.h picker/picker.h persist/persist.h notify/notify.h purgatory/purgatory.h | $(BUILD)
+$(TARGET): $(APP_SRCS) $(HEADERS) | $(BUILD)
 	@$(CC) $(CFLAGS) $(APP_SRCS) $(LDFLAGS) -o $(TARGET).tmp.$$$$ && mv -f $(TARGET).tmp.$$$$ $(TARGET)
 
 test: $(TEST_SRCS) | $(BUILD)

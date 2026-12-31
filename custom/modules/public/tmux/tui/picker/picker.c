@@ -377,13 +377,13 @@ static void open_session_ctx_menu(PickerState *st, int mx, int my, int sess_idx)
     st->ctx_count = 0;
 
     if (is_purg_window(s)) {
-        st->ctx_items[st->ctx_count++] = (CtxItem){ "󰕌", "Resurrect from purgatory", "↵", CTX_ACT_SWITCH, false, false };
+        st->ctx_items[st->ctx_count++] = (CtxItem){ "󰕌", "Resurrect from purgatory", UI_ENTER_GLYPH, CTX_ACT_SWITCH, false, false };
         st->ctx_items[st->ctx_count++] = (CtxItem){ "×", "Kill permanently now", "x", CTX_ACT_KILL_SESS, true, true };
         st->dirty = true;
         return;
     }
 
-    st->ctx_items[st->ctx_count++] = (CtxItem){ "↵", is_in_purgatory(s) ? "Resurrect session" : "Switch to session", "↵", CTX_ACT_SWITCH, false, false };
+    st->ctx_items[st->ctx_count++] = (CtxItem){ UI_ENTER_GLYPH, is_in_purgatory(s) ? "Resurrect session" : "Switch to session", UI_ENTER_GLYPH, CTX_ACT_SWITCH, false, false };
     if (s->kind == SESS_EPHEMERAL) {
         st->ctx_items[st->ctx_count++] = (CtxItem){ "󰐃", "Persist session…", "p", CTX_ACT_PERSIST, false, false };
     } else if (s->kind == SESS_PERSISTED) {
@@ -408,7 +408,7 @@ static void open_tab_ctx_menu(PickerState *st, int mx, int my, int sess_idx, int
     st->ctx_sel = 0;
     st->ctx_count = 0;
 
-    st->ctx_items[st->ctx_count++] = (CtxItem){ "↵", "Jump to tab", "↵", CTX_ACT_JUMP_TAB, false, false };
+    st->ctx_items[st->ctx_count++] = (CtxItem){ UI_ENTER_GLYPH, "Jump to tab", UI_ENTER_GLYPH, CTX_ACT_JUMP_TAB, false, false };
     st->ctx_items[st->ctx_count++] = (CtxItem){ "+", "New tab in session", "t", CTX_ACT_NEW_TAB, false, false };
     st->ctx_items[st->ctx_count++] = (CtxItem){ "×", "Close tab", "x", CTX_ACT_CLOSE_TAB, true, true };
     st->dirty = true;
@@ -908,10 +908,10 @@ static void draw_action_bar(Screen *sc, PickerState *st, const TmuxSession *s, i
                              style_make(t, t->ansi[1], 31, (Rgb){0}, 49, ATTR_BOLD));
         bool conf_focus = (st->kill_confirm_idx == 0) || (st->hov_kind == HIT_BTN_KILL_CONFIRM);
         bool canc_focus = (st->kill_confirm_idx == 1) || (st->hov_kind == HIT_BTN_KILL_CANCEL);
-        bx += ui_draw_action(sc, t, &st->hits, bx, y, "y", NULL, "Confirm",
+        bx += ui_draw_action(sc, t, &st->hits, bx, y, "y", NULL, "confirm",
                              BTN_DANGER, conf_focus,
                              st->press_kind == HIT_BTN_KILL_CONFIRM, (Rgb){0}, HIT_BTN_KILL_CONFIRM, 0) + 2;
-        ui_draw_action(sc, t, &st->hits, bx, y, "n", NULL, "Cancel",
+        ui_draw_action(sc, t, &st->hits, bx, y, "n", NULL, "cancel",
                        BTN_DEFAULT, canc_focus,
                        st->press_kind == HIT_BTN_KILL_CANCEL, (Rgb){0}, HIT_BTN_KILL_CANCEL, 0);
         return;
@@ -927,10 +927,10 @@ static void draw_action_bar(Screen *sc, PickerState *st, const TmuxSession *s, i
         int hkind = HIT_NONE;
         bool is_danger = false;
         switch (a) {
-            case ACT_SWITCH:  key = is_in_purgatory(s) ? "󰕌" : "↵"; lbl = is_in_purgatory(s) ? "Resurrect" : "Switch"; hkind = HIT_BTN_SWITCH; break;
-            case ACT_PERSIST: key = "p"; lbl = (s->kind == SESS_EPHEMERAL) ? "Persist" : "Rename"; hkind = HIT_BTN_PERSIST; break;
-            case ACT_DEMOTE:  key = "d"; lbl = "Demote"; hkind = HIT_BTN_DEMOTE; break;
-            case ACT_KILL:    key = "x"; lbl = is_in_purgatory(s) ? "Kill now" : "Kill"; hkind = HIT_BTN_KILL; is_danger = true; break;
+            case ACT_SWITCH:  key = is_in_purgatory(s) ? "󰕌" : UI_ENTER_GLYPH; lbl = is_in_purgatory(s) ? "resurrect" : "switch"; hkind = HIT_BTN_SWITCH; break;
+            case ACT_PERSIST: key = "p"; lbl = (s->kind == SESS_EPHEMERAL) ? "persist" : "rename"; hkind = HIT_BTN_PERSIST; break;
+            case ACT_DEMOTE:  key = "d"; lbl = "demote"; hkind = HIT_BTN_DEMOTE; break;
+            case ACT_KILL:    key = "x"; lbl = is_in_purgatory(s) ? "kill now" : "kill"; hkind = HIT_BTN_KILL; is_danger = true; break;
         }
 
         bool is_kbd_foc = (st->focus == FOCUS_ACTIONS && st->action_idx == ai);
@@ -1381,11 +1381,11 @@ static void draw_new_modal(Screen *sc, PickerState *st, int cols, int rows) {
                               37, t->surface_menu, 49, ATTR_NONE));
 
     int bx = ix;
-    bx += ui_draw_action(sc, t, &st->hits, bx, my + 7, "↵", NULL, "Create & Switch",
+    bx += ui_draw_action(sc, t, &st->hits, bx, my + 7, UI_ENTER_GLYPH, NULL, "create & switch",
                          vst == PVAL_OK ? BTN_ACCENT : BTN_DEFAULT,
                          st->hov_kind == HIT_NEW_CONFIRM, st->press_kind == HIT_NEW_CONFIRM,
                          t->surface_menu, HIT_NEW_CONFIRM, 0) + 1;
-    ui_draw_action(sc, t, &st->hits, bx, my + 7, "esc", NULL, "Cancel",
+    ui_draw_action(sc, t, &st->hits, bx, my + 7, "esc", NULL, "cancel",
                    BTN_DEFAULT, st->hov_kind == HIT_NEW_CANCEL, st->press_kind == HIT_NEW_CANCEL,
                    t->surface_menu, HIT_NEW_CANCEL, 0);
 }
@@ -1436,19 +1436,19 @@ static void render_picker(PickerState *st, StrBuf *out) {
 
     int fy = rows;
     int fx = 2;
-    fx += ui_draw_action(sc, t, &st->hits, fx, fy, "^n", NULL, "New",
+    fx += ui_draw_action(sc, t, &st->hits, fx, fy, "^n", NULL, "new",
                          BTN_GHOST, st->hov_kind == HIT_BTN_NEW, st->press_kind == HIT_BTN_NEW,
                          (Rgb){0}, HIT_BTN_NEW, 0) + 1;
     if ((st->sessions.n_grace > 0 || st->sessions.n_purgatory > 0) && fx + 14 < cols) {
-        fx += ui_draw_action(sc, t, &st->hits, fx, fy, "^t", NULL, "Reopen",
+        fx += ui_draw_action(sc, t, &st->hits, fx, fy, "^t", NULL, "reopen",
                              BTN_GHOST, st->hov_kind == HIT_BTN_REOPEN, st->press_kind == HIT_BTN_REOPEN,
                              (Rgb){0}, HIT_BTN_REOPEN, 0) + 1;
-        fx += ui_draw_action(sc, t, &st->hits, fx, fy, "^x", NULL, "Prune",
+        fx += ui_draw_action(sc, t, &st->hits, fx, fy, "^x", NULL, "prune",
                              BTN_GHOST, st->hov_kind == HIT_BTN_PRUNE, st->press_kind == HIT_BTN_PRUNE,
                              (Rgb){0}, HIT_BTN_PRUNE, 0) + 1;
     }
 
-    const char *hint_full = "←→↑↓ move   ↵ select   m menu   esc";
+    const char *hint_full = "←→↑↓ move   " UI_ENTER_GLYPH " select   m menu   esc";
     int hw = utf8_str_width(hint_full);
     if (cols - hw - 2 > fx + 2) {
         int hx = cols - hw - 2;
@@ -1456,7 +1456,7 @@ static void render_picker(PickerState *st, StrBuf *out) {
         CellStyle ds = style_make(t, t->fg_muted, 90, (Rgb){0}, 49, ATTR_NONE);
         hx += screen_put_str(sc, hx, fy, 5, "←→↑↓ ", ks);
         hx += screen_put_str(sc, hx, fy, 8, "move   ", ds);
-        hx += screen_put_str(sc, hx, fy, 3, "↵ ", ks);
+        hx += screen_put_str(sc, hx, fy, 3, UI_ENTER_GLYPH " ", ks);
         hx += screen_put_str(sc, hx, fy, 10, "select   ", ds);
         hx += screen_put_str(sc, hx, fy, 3, "m ", ks);
         hx += screen_put_str(sc, hx, fy, 8, "menu   ", ds);

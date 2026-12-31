@@ -4,6 +4,7 @@
 #include "../common/theme.h"
 #include "../common/tmux_api.h"
 #include "../common/ui.h"
+#include "../home/scene.h"
 #include "../notify/notify.h"
 #include "../persist/persist.h"
 #include "../picker/picker.h"
@@ -270,6 +271,22 @@ static void test_notify_card_layout_and_hits(void) {
     assert(strstr(out.data, "Sessions") != NULL);
     assert(strstr(out.data, "3s") != NULL);
 
+    /* Border-mounted context label (originating session) renders in the top border row */
+    NotifyOpts ctx_opts = opts;
+    ctx_opts.context = "this session";
+    Screen csc;
+    screen_init(&csc);
+    screen_resize(&csc, w, h);
+    HitList chits;
+    ui_hits_clear(&chits);
+    notify_draw_card(&csc, &t, &chits, &ctx_opts, w, h, false, 0, 0, 3);
+    StrBuf cout;
+    sb_init(&cout, 4096);
+    assert(screen_present(&csc, &t, &cout) > 0);
+    assert(strstr(cout.data, "this session") != NULL);
+    sb_free(&cout);
+    screen_free(&csc);
+
     /* Verify long body wraps cleanly onto 2 lines (height increases by 1) */
     NotifyOpts wrap_opts = opts;
     wrap_opts.body = "SSH connection timed out while deploying container to prod-eu-west-01";
@@ -279,8 +296,113 @@ static void test_notify_card_layout_and_hits(void) {
     notify_card_size(&wrap_opts, &ww, &wh);
     assert(wh == 7);
 
+    /* Per-client socket path must be deterministic and isolated per client/socket */
+    TmuxCfg c1 = { .socket = "sockA", .client_tty = "/dev/ttys001" };
+    TmuxCfg c2 = { .socket = "sockA", .client_tty = "/dev/ttys002" };
+    TmuxCfg c3 = { .socket = "sockB", .client_tty = "/dev/ttys001" };
+    char p1[128], p1b[128], p2[128], p3[128];
+    notify_socket_path(&c1, p1, sizeof(p1));
+    notify_socket_path(&c1, p1b, sizeof(p1b));
+    notify_socket_path(&c2, p2, sizeof(p2));
+    notify_socket_path(&c3, p3, sizeof(p3));
+    assert(strcmp(p1, p1b) == 0);
+    assert(strcmp(p1, p2) != 0);
+    assert(strcmp(p1, p3) != 0);
+    assert(strncmp(p1, "/tmp/tmux-notify-", 17) == 0);
+
+    /* Consecutive close toasts of varied lengths must share identical dimensions (zero resize) */
+    NotifyOpts cshort = opts;
+    cshort.title = "Closed tab · zsh";
+    cshort.body = "1 in purgatory · expires in 60s";
+    cshort.action_key = "󰕌";
+    cshort.action_label = "Resurrect";
+    cshort.action_hint = "or Ctrl+Shift+T";
+    cshort.action_cmd = "true";
+    NotifyOpts clong = cshort;
+    clong.title = "Closed tab · biancapurdiephotography";
+    clong.body = "23 in purgatory · expires in 60s";
+    int w1 = 0, h1 = 0, w2 = 0, h2 = 0;
+    notify_card_size(&cshort, &w1, &h1);
+    notify_card_size(&clong, &w2, &h2);
+    assert(w1 == w2 && h1 == h2 && w1 == 50 && h1 == 8);
+
+    /* Dynamic `tmux list-keys -T root` parser must handle standard, PUA, chained, and skip mouse */
+    char pk[32], pc[512];
+    assert(notify_parse_root_key_line("bind-key  -T root C-t   new-window -c \"#{pane_current_path}\"", pk, sizeof(pk), pc, sizeof(pc)));
+    assert(strcmp(pk, "C-t") == 0);
+    assert(strcmp(pc, "new-window -c \"#{pane_current_path}\"") == 0);
+
+    assert(notify_parse_root_key_line("bind-key -r -T root C-f copy-mode \\; send-keys /", pk, sizeof(pk), pc, sizeof(pc)));
+    assert(strcmp(pk, "C-f") == 0);
+    assert(strcmp(pc, "copy-mode ; send-keys /") == 0);
+
+    assert(notify_parse_root_key_line("bind-key  -T root \xee\x80\x83   select-window -t :1", pk, sizeof(pk), pc, sizeof(pc)));
+    assert(strcmp(pk, "\xee\x80\x83") == 0);
+    assert(strcmp(pc, "select-window -t :1") == 0);
+
+    assert(!notify_parse_root_key_line("bind-key  -T root MouseDown1Pane select-pane -t = \\; send-keys -M", pk, sizeof(pk), pc, sizeof(pc)));
+    assert(!notify_parse_root_key_line("bind-key  -T root WheelUpPane if-shell -F ...", pk, sizeof(pk), pc, sizeof(pc)));
+
     sb_free(&out);
     screen_free(&sc);
+}
+
+static void test_homescreen_scene_scaling_and_holes(void) {
+    Theme t;
+    theme_init(&t, "#1c202d", "#cdd6f4", false);
+
+    Scene scene;
+    scene_init(&scene);
+    Screen scr;
+    screen_init(&scr);
+    StrBuf out;
+    sb_init(&out, 32768);
+
+    const struct { int cols; int rows; bool day; } cases[] = {
+        { 48,  14, false },
+        { 80,  24, false },
+        { 120, 36, false },
+        { 200, 60, false },
+        { 200, 60, true  },
+        { 280, 72, false },
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        SceneLayout lay;
+        memset(&lay, 0, sizeof(lay));
+        lay.cols = cases[i].cols;
+        lay.rows = cases[i].rows;
+        lay.area_cols = cases[i].cols >= 110 ? cases[i].cols - 48 : cases[i].cols;
+        lay.area_rows = cases[i].rows;
+        lay.daytime = cases[i].day;
+        lay.holes[0] = (SceneHole){ cases[i].cols - 20, 5, 16, 6 };
+        lay.n_holes = 1;
+
+        scene_build_palette(&scene, &t, lay.daytime, 1.0);
+        scene_render(&scene, &lay, 32.0 + (double)i * 5.0);
+
+        /* Carved hole must remain completely empty of sub-pixels */
+        for (int r = lay.holes[0].y - 1; r < lay.holes[0].y - 1 + lay.holes[0].h; r++) {
+            for (int c = lay.holes[0].x - 1; c < lay.holes[0].x - 1 + lay.holes[0].w; c++) {
+                for (int dy = 0; dy < 4; dy++) {
+                    for (int dx = 0; dx < 2; dx++) {
+                        assert(scene.px[(r * 4 + dy) * scene.W + (c * 2 + dx)] == INK_NONE);
+                    }
+                }
+            }
+        }
+
+        screen_resize(&scr, lay.cols, lay.rows);
+        screen_clear(&scr, style_default());
+        scene_blit(&scene, &scr, &t);
+        sb_clear(&out);
+        int changed = screen_present(&scr, &t, &out);
+        assert(changed > 40);
+    }
+
+    sb_free(&out);
+    screen_free(&scr);
+    scene_free(&scene);
 }
 
 int main(void) {
@@ -294,6 +416,7 @@ int main(void) {
     RUN_TEST(test_screen_diff_zero_flicker);
     RUN_TEST(test_kitty_unicode_placeholder_preservation);
     RUN_TEST(test_notify_card_layout_and_hits);
+    RUN_TEST(test_homescreen_scene_scaling_and_holes);
     printf("All %d unit tests passed.\n", g_passed);
     return 0;
 }

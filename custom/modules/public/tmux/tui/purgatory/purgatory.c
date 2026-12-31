@@ -135,13 +135,14 @@ static int64_t reap_pass(const TmuxCfg *cfg, int ttl_secs) {
     sb_init(&sout, 1024);
     char *sargs[] = {
         (char *)"list-sessions", (char *)"-F",
-        (char *)"#{session_name}\t#{session_attached}\t#{@purgatory_expires_at}"
+        (char *)"#{session_name}\t#{@session_kind}\t#{session_attached}\t#{@purgatory_expires_at}"
     };
     if (!run_tmux(cfg, sargs, 3, &sout)) {
         sb_free(&sout);
         return 0; /* tmux server gone */
     }
 
+    const char *primary = (cfg->primary && cfg->primary[0]) ? cfg->primary : "home";
     char *p = sout.data;
     while (*p) {
         char *nl = strchr(p, '\n');
@@ -149,11 +150,21 @@ static int64_t reap_pass(const TmuxCfg *cfg, int ttl_secs) {
         if (*p) {
             char *t1 = strchr(p, '\t');
             char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+            char *t3 = t2 ? strchr(t2 + 1, '\t') : NULL;
             if (t1) *t1 = '\0';
             if (t2) *t2 = '\0';
+            if (t3) *t3 = '\0';
             const char *name = p;
-            int attached = (t1 && t1[1]) ? (int)strtol(t1 + 1, NULL, 10) : 0;
-            int64_t exp  = (t2 && t2[1]) ? (int64_t)strtoll(t2 + 1, NULL, 10) : 0;
+            const char *kind = (t1 && t1[1]) ? (t1 + 1) : "";
+            int attached = (t2 && t2[1]) ? (int)strtol(t2 + 1, NULL, 10) : 0;
+            int64_t exp  = (t3 && t3[1]) ? (int64_t)strtoll(t3 + 1, NULL, 10) : 0;
+
+            /* Primary session (`home`) is never reaped by Purgatory */
+            if (strcmp(kind, "primary") == 0 || strcmp(name, primary) == 0) {
+                if (!nl) break;
+                p = nl + 1;
+                continue;
+            }
 
             if (attached == 0 && exp > 0) {
                 if (now >= exp) {

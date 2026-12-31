@@ -77,6 +77,9 @@ bool tmux_query_theme_vars(const TmuxCfg *cfg, char *bg_out, size_t bg_sz, char 
 bool tmux_capture_preview(const TmuxCfg *cfg, const char *session, int win_idx, int max_lines, PreviewBuf *out);
 void preview_buf_free(PreviewBuf *pb);
 
+/* Runs `session-ctl.zsh <subcmd> [arg1] [arg2]`; true when it exits successfully. */
+bool tmux_ctl(const TmuxCfg *cfg, const char *subcmd, const char *arg1, const char *arg2);
+
 /* Actions */
 bool tmux_switch_or_attach(const TmuxCfg *cfg, const char *session, int win_idx);
 bool tmux_new_persisted(const TmuxCfg *cfg, const char *name);

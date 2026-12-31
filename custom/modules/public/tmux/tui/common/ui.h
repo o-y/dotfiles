@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #define UI_MAX_HITS 256
+#define UI_ENTER_GLYPH "\xf3\xb0\x98\x8c" /* 󰘌 bold filled return arrow */
 
 typedef struct {
     int x;    /* 1-based column */
@@ -35,6 +36,7 @@ typedef enum {
 typedef enum {
     BTN_DEFAULT = 0,
     BTN_ACCENT,
+    BTN_WARN,
     BTN_DANGER,
     BTN_GHOST
 } ButtonStyle;

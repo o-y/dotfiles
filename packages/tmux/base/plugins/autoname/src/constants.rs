@@ -26,6 +26,14 @@ pub mod icons {
     pub const SESSION_PERSISTED: &str = "󰐃";
     /// Ghost icon used for ephemeral tmux sessions.
     pub const SESSION_EPHEMERAL: &str = "󰊠";
+    /// Solid dot icon for active pane in minimal bottom bar.
+    pub const PANE_ACTIVE_DOT: &str = "●";
+    /// Hollow dot icon for inactive pane in minimal bottom bar.
+    pub const PANE_INACTIVE_DOT: &str = "○";
+    /// Left chevron icon for hidden-left tab overflow counter pills.
+    pub const OVERFLOW_LEFT: &str = "";
+    /// Right chevron icon for hidden-right tab overflow counter pills.
+    pub const OVERFLOW_RIGHT: &str = "";
 }
 
 /// Canonical definitions for fallback texts.
@@ -60,6 +68,14 @@ pub mod colours {
     pub const VCS_SUBTEXT: &str = "#c6d0f5";
     /// Bright white-grey used as the default multi-pane count number colour.
     pub const PANE_COUNT_LIGHT: &str = "#e5e9f0";
+    /// Muted foreground used for inactive minimal pane headers.
+    pub const PANE_HEADER_INACTIVE_FG: &str = "#58627a";
+    /// Subtle border colour used for inactive panes.
+    pub const PANE_BORDER_INACTIVE: &str = "#283145";
+    /// Elevated slate surface used for tab bar overflow counter pills.
+    pub const OVERFLOW_SURFACE: &str = "#383e56";
+    /// Terminal ANSI blue slot (inherits the active terminal colour scheme).
+    pub const ANSI_BLUE: &str = "blue";
 }
 
 /// Canonical definitions for built-in divider and badge symbols.
@@ -80,6 +96,7 @@ pub mod processes {
 pub mod tmux {
     pub const STATUS_BG: &str = "#{@status_background}";
     pub const TERMINAL_BG: &str = "#{@terminal_background}";
+    pub const TERMINAL_DEFAULT_BG: &str = "terminal";
     pub const STATUS_SEP_LEFT: &str = "#{@status_separator_left}";
     pub const STATUS_SEP_RIGHT: &str = "#{@status_separator_right}";
 

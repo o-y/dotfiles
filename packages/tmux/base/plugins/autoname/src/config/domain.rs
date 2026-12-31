@@ -300,12 +300,105 @@ impl Default for SessionConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BottombarMinimalActiveStyle {
+    pub icon: String,
+    pub bg: String,
+    pub fg: String,
+    pub path_colour: String,
+    pub border_colour: String,
+    pub bold: bool,
+}
+
+impl Default for BottombarMinimalActiveStyle {
+    fn default() -> Self {
+        Self {
+            icon: icons::PANE_ACTIVE_DOT.to_string(),
+            bg: colours::ANSI_BLUE.to_string(),
+            fg: colours::DARK_TEXT.to_string(),
+            path_colour: colours::VCS_SUBTEXT.to_string(),
+            border_colour: colours::ANSI_BLUE.to_string(),
+            bold: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BottombarMinimalInactiveStyle {
+    pub icon: String,
+    pub fg: String,
+    pub border_colour: String,
+}
+
+impl Default for BottombarMinimalInactiveStyle {
+    fn default() -> Self {
+        Self {
+            icon: icons::PANE_INACTIVE_DOT.to_string(),
+            fg: colours::PANE_HEADER_INACTIVE_FG.to_string(),
+            border_colour: colours::PANE_BORDER_INACTIVE.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BottombarMinimalConfig {
+    pub active: BottombarMinimalActiveStyle,
+    pub inactive: BottombarMinimalInactiveStyle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BottombarConfig {
+    pub minimal: BottombarMinimalConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabBarConfig {
+    /// Tier 1 label cap for inactive tabs (only applied when Tier 0 full tabs overflow).
+    pub max_inactive_width: usize,
+    /// Tier 2 label cap for inactive tabs (combined tabs also drop `dir ›` context).
+    pub compact_inactive_width: usize,
+    /// Tier 3 tight label cap for inactive tabs before/during sliding window overflow.
+    pub tight_inactive_width: usize,
+    /// Background colour for left/right overflow counter pills (` N` / `N `).
+    pub overflow_bg: String,
+    /// Foreground colour for the hidden-tab count inside overflow pills.
+    pub overflow_fg: String,
+    /// Accent colour for the chevron icon inside overflow pills.
+    pub overflow_accent: String,
+    /// Left chevron icon for hidden tabs to the left.
+    pub left_icon: String,
+    /// Right chevron icon for hidden tabs to the right.
+    pub right_icon: String,
+}
+
+impl Default for TabBarConfig {
+    fn default() -> Self {
+        Self {
+            max_inactive_width: 14,
+            compact_inactive_width: 10,
+            tight_inactive_width: 8,
+            overflow_bg: colours::OVERFLOW_SURFACE.to_string(),
+            overflow_fg: colours::VCS_SUBTEXT.to_string(),
+            overflow_accent: colours::BLUE.to_string(),
+            left_icon: icons::OVERFLOW_LEFT.to_string(),
+            right_icon: icons::OVERFLOW_RIGHT.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TabsConfig {
+    pub bar: TabBarConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
     pub process: ProcessesConfig,
     pub directory: DirectoriesConfig,
     pub style: StyleConfig,
     pub panes: PanesConfig,
     pub session: SessionConfig,
+    pub bottombar: BottombarConfig,
+    pub tabs: TabsConfig,
 }
 
 impl Default for AppConfig {
@@ -349,6 +442,8 @@ impl Default for AppConfig {
             style: StyleConfig::default(),
             panes: PanesConfig::default(),
             session: SessionConfig::default(),
+            bottombar: BottombarConfig::default(),
+            tabs: TabsConfig::default(),
         }
     }
 }

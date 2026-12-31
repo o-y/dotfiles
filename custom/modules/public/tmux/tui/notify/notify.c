@@ -4,10 +4,14 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -111,7 +115,7 @@ void notify_card_size(const NotifyOpts *opts, int *out_w, int *out_h) {
     }
 
     int w = need;
-    if (w < 44) w = 44;
+    if (w < 50) w = 50;
     if (w > 54) w = 54;
 
     int body_lines = 0;
@@ -252,6 +256,22 @@ void notify_draw_card(Screen *sc, const Theme *t, HitList *hits,
         ui_hits_add(hits, close_x - 1, 1, 4, 2, NHIT_CLOSE, 0, 0);
     }
 
+    /* Border-mounted top-left context label (`╭─ 󰃜 home ───── 󰅙 ─╮`), e.g. the originating session */
+    if (opts->context && opts->context[0]) {
+        int lx = 3;
+        int lmax = (close_x - 3) - (lx + 1);
+        if (lmax >= 4) {
+            char lbuf[96];
+            utf8_truncate(opts->context, lmax, lbuf, sizeof(lbuf));
+            Rgb lcol = theme_mix(t->fg_muted, acc, card_hovered ? 0.85 : 0.65);
+            CellStyle gap_st = style_make(t, t->fg_muted, 90, bg, 49, ATTR_NONE);
+            CellStyle lab_st = style_make(t, lcol, acc_ansi, bg, 49, ATTR_BOLD);
+            screen_set_cell(sc, lx, 1, " ", 1, 1, gap_st);
+            int lw = screen_put_str(sc, lx + 1, 1, lmax, lbuf, lab_st);
+            screen_set_cell(sc, lx + 1 + lw, 1, " ", 1, 1, gap_st);
+        }
+    }
+
     /* Border-mounted bottom-right countdown (`╰──────── 3s ─╯`), mirroring `󰅙` above */
     if (secs_left > 0) {
         char tstr[12];
@@ -346,8 +366,719 @@ static const char *level_to_str(NotifyLevel level) {
     }
 }
 
+static NotifyLevel parse_level_str(const char *lv) {
+    if (!lv) return NOTIFY_INFO;
+    if (strcmp(lv, "success") == 0 || strcmp(lv, "ok") == 0) return NOTIFY_SUCCESS;
+    if (strcmp(lv, "warn") == 0 || strcmp(lv, "warning") == 0) return NOTIFY_WARN;
+    if (strcmp(lv, "error") == 0 || strcmp(lv, "err") == 0) return NOTIFY_ERROR;
+    return NOTIFY_INFO;
+}
+
+/* ============================================================================
+ * Per-client Unix Domain Socket IPC for flicker-free live toast updates
+ * ============================================================================ */
+
+typedef struct {
+    NotifyLevel level;
+    int         duration_ms;
+    char        icon[32];
+    char        title[256];
+    char        body[512];
+    char        action_key[32];
+    char        action_label[128];
+    char        action_hint[128];
+    char        action_cmd[512];
+    char        pane_id[64];
+    char        current[128];
+    char        context[96];
+} NotifyOwned;
+
+static void notify_owned_from_opts(NotifyOwned *dst, const TmuxCfg *cfg, const NotifyOpts *opts) {
+    memset(dst, 0, sizeof(*dst));
+    dst->level = opts ? opts->level : NOTIFY_INFO;
+    dst->duration_ms = (opts && opts->duration_ms > 0) ? opts->duration_ms : 2800;
+    if (opts && opts->icon)         snprintf(dst->icon, sizeof(dst->icon), "%s", opts->icon);
+    if (opts && opts->title)        snprintf(dst->title, sizeof(dst->title), "%s", opts->title);
+    if (opts && opts->body)         snprintf(dst->body, sizeof(dst->body), "%s", opts->body);
+    if (opts && opts->action_key)   snprintf(dst->action_key, sizeof(dst->action_key), "%s", opts->action_key);
+    if (opts && opts->action_label) snprintf(dst->action_label, sizeof(dst->action_label), "%s", opts->action_label);
+    if (opts && opts->action_hint)  snprintf(dst->action_hint, sizeof(dst->action_hint), "%s", opts->action_hint);
+    if (opts && opts->action_cmd)   snprintf(dst->action_cmd, sizeof(dst->action_cmd), "%s", opts->action_cmd);
+    if (opts && opts->pane_id)      snprintf(dst->pane_id, sizeof(dst->pane_id), "%s", opts->pane_id);
+    if (cfg && cfg->current)        snprintf(dst->current, sizeof(dst->current), "%s", cfg->current);
+    if (opts && opts->context)      snprintf(dst->context, sizeof(dst->context), "%s", opts->context);
+}
+
+static NotifyOpts notify_owned_view(const NotifyOwned *src) {
+    NotifyOpts o;
+    memset(&o, 0, sizeof(o));
+    o.level        = src->level;
+    o.duration_ms  = src->duration_ms;
+    o.icon         = src->icon[0]         ? src->icon         : NULL;
+    o.title        = src->title;
+    o.body         = src->body[0]         ? src->body         : NULL;
+    o.action_key   = src->action_key[0]   ? src->action_key   : NULL;
+    o.action_label = src->action_label[0] ? src->action_label : NULL;
+    o.action_hint  = src->action_hint[0]  ? src->action_hint  : NULL;
+    o.action_cmd   = src->action_cmd[0]   ? src->action_cmd   : NULL;
+    o.pane_id      = src->pane_id[0]      ? src->pane_id      : NULL;
+    o.context      = src->context[0]      ? src->context      : NULL;
+    return o;
+}
+
+static uint64_t fnv1a_update(uint64_t h, const char *s) {
+    if (!s) return h;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        h ^= (uint64_t)(*p);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+void notify_socket_path(const TmuxCfg *cfg, char *dst, size_t dst_sz) {
+    uint64_t h = 14695981039346656037ULL;
+    const char *sock = (cfg && cfg->socket && cfg->socket[0]) ? cfg->socket : "default";
+    const char *tty  = (cfg && cfg->client_tty && cfg->client_tty[0]) ? cfg->client_tty : "default";
+    h = fnv1a_update(h, sock);
+    h = fnv1a_update(h, "\x1f");
+    h = fnv1a_update(h, tty);
+    snprintf(dst, dst_sz, "/tmp/tmux-notify-%u-%016llx.sock",
+             (unsigned)getuid(), (unsigned long long)h);
+}
+
+static void sb_append_wire_field(StrBuf *sb, const char *s) {
+    sb_putc(sb, '\x1f');
+    if (!s) return;
+    for (const char *p = s; *p; p++) {
+        if (*p == '\n' || *p == '\r' || *p == '\x1f') sb_putc(sb, ' ');
+        else sb_putc(sb, *p);
+    }
+}
+
+static void encode_update_msg(const TmuxCfg *cfg, const NotifyOpts *opts,
+                              int need_w, int need_h, StrBuf *out) {
+    sb_clear(out);
+    char hdr[96];
+    snprintf(hdr, sizeof(hdr), "UPD\x1f%s\x1f%d\x1f%d\x1f%d",
+             level_to_str(opts->level),
+             opts->duration_ms > 0 ? opts->duration_ms : 2800,
+             need_w, need_h);
+    sb_puts(out, hdr);
+    sb_append_wire_field(out, opts->icon);
+    sb_append_wire_field(out, opts->title);
+    sb_append_wire_field(out, opts->body);
+    sb_append_wire_field(out, opts->action_key);
+    sb_append_wire_field(out, opts->action_label);
+    sb_append_wire_field(out, opts->action_hint);
+    sb_append_wire_field(out, opts->action_cmd);
+    sb_append_wire_field(out, opts->pane_id);
+    sb_append_wire_field(out, cfg ? cfg->current : NULL);
+    sb_append_wire_field(out, opts->context);
+    sb_putc(out, '\n');
+}
+
+static bool parse_update_msg(char *buf, NotifyOwned *dst, int *out_w, int *out_h) {
+    char *nl = strchr(buf, '\n');
+    if (nl) *nl = '\0';
+
+    char *fields[15];
+    int nf = 0;
+    char *p = buf;
+    while (nf < 15) {
+        fields[nf++] = p;
+        char *sep = strchr(p, '\x1f');
+        if (!sep) break;
+        *sep = '\0';
+        p = sep + 1;
+    }
+    if (nf < 15 || strcmp(fields[0], "UPD") != 0) return false;
+
+    memset(dst, 0, sizeof(*dst));
+    dst->level = parse_level_str(fields[1]);
+    dst->duration_ms = (int)strtol(fields[2], NULL, 10);
+    if (dst->duration_ms <= 0) dst->duration_ms = 2800;
+    if (out_w) *out_w = (int)strtol(fields[3], NULL, 10);
+    if (out_h) *out_h = (int)strtol(fields[4], NULL, 10);
+    snprintf(dst->icon, sizeof(dst->icon), "%s", fields[5]);
+    snprintf(dst->title, sizeof(dst->title), "%s", fields[6]);
+    snprintf(dst->body, sizeof(dst->body), "%s", fields[7]);
+    snprintf(dst->action_key, sizeof(dst->action_key), "%s", fields[8]);
+    snprintf(dst->action_label, sizeof(dst->action_label), "%s", fields[9]);
+    snprintf(dst->action_hint, sizeof(dst->action_hint), "%s", fields[10]);
+    snprintf(dst->action_cmd, sizeof(dst->action_cmd), "%s", fields[11]);
+    snprintf(dst->pane_id, sizeof(dst->pane_id), "%s", fields[12]);
+    snprintf(dst->current, sizeof(dst->current), "%s", fields[13]);
+    snprintf(dst->context, sizeof(dst->context), "%s", fields[14]);
+    return dst->title[0] != '\0';
+}
+
+static char  g_ipc_sock_path[128] = {0};
+static dev_t g_ipc_sock_dev = 0;
+static ino_t g_ipc_sock_ino = 0;
+
+static void cleanup_ipc_atexit(void) {
+    if (g_ipc_sock_path[0]) {
+        struct stat st;
+        if (stat(g_ipc_sock_path, &st) == 0 &&
+            st.st_dev == g_ipc_sock_dev && st.st_ino == g_ipc_sock_ino) {
+            unlink(g_ipc_sock_path);
+        }
+        g_ipc_sock_path[0] = '\0';
+    }
+}
+
+static int open_ipc_server(const char *path, dev_t *out_dev, ino_t *out_ino) {
+    if (!path || !path[0]) return -1;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    if (strlen(path) >= sizeof(addr.sun_path)) return -1;
+
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+
+    unlink(path);
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -1;
+    }
+    chmod(path, 0600);
+    if (listen(fd, 8) != 0) {
+        unlink(path);
+        close(fd);
+        return -1;
+    }
+    struct stat st;
+    if (stat(path, &st) == 0) {
+        if (out_dev) *out_dev = st.st_dev;
+        if (out_ino) *out_ino = st.st_ino;
+        snprintf(g_ipc_sock_path, sizeof(g_ipc_sock_path), "%s", path);
+        g_ipc_sock_dev = st.st_dev;
+        g_ipc_sock_ino = st.st_ino;
+        atexit(cleanup_ipc_atexit);
+    }
+    return fd;
+}
+
+static void close_ipc_server(int fd, const char *path, dev_t dev, ino_t ino) {
+    if (fd >= 0) close(fd);
+    if (path && path[0]) {
+        struct stat st;
+        if (stat(path, &st) == 0 && st.st_dev == dev && st.st_ino == ino) {
+            unlink(path);
+        }
+    }
+    g_ipc_sock_path[0] = '\0';
+}
+
+static void write_all_nonblock(int fd, const char *data, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+        if (poll(&pfd, 1, 50) <= 0) break;
+        ssize_t n = write(fd, data + off, len - off);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+        off += (size_t)n;
+    }
+}
+
+static void handle_ipc_clients(int srv_fd, NotifyOwned *cur, int cols, int rows,
+                               bool *out_updated, bool *out_dismiss) {
+    if (srv_fd < 0) return;
+    for (;;) {
+        int cfd = accept(srv_fd, NULL, NULL);
+        if (cfd < 0) break;
+
+        int fl = fcntl(cfd, F_GETFL, 0);
+        if (fl >= 0) fcntl(cfd, F_SETFL, fl | O_NONBLOCK);
+        fcntl(cfd, F_SETFD, FD_CLOEXEC);
+
+        char buf[4096];
+        size_t len = 0;
+        int64_t deadline = term_now_ms() + 60;
+        while (len + 1 < sizeof(buf)) {
+            int rem = (int)(deadline - term_now_ms());
+            if (rem <= 0) break;
+            struct pollfd pfd = { .fd = cfd, .events = POLLIN };
+            int rc = poll(&pfd, 1, rem);
+            if (rc <= 0) break;
+            ssize_t n = read(cfd, buf + len, sizeof(buf) - 1 - len);
+            if (n <= 0) break;
+            len += (size_t)n;
+            buf[len] = '\0';
+            if (strchr(buf, '\n')) break;
+        }
+        buf[len] = '\0';
+
+        if (strncmp(buf, "CLOSE", 5) == 0) {
+            write_all_nonblock(cfd, "BYE\n", 4);
+            if (out_dismiss) *out_dismiss = true;
+        } else if (strncmp(buf, "UPD\x1f", 4) == 0) {
+            NotifyOwned next;
+            int need_w = 0, need_h = 0;
+            if (parse_update_msg(buf, &next, &need_w, &need_h) &&
+                need_h == rows && (need_w <= cols || cols >= 48)) {
+                /* Preserve previous pane_id/current if the update omitted them */
+                if (!next.pane_id[0] && cur->pane_id[0]) {
+                    snprintf(next.pane_id, sizeof(next.pane_id), "%s", cur->pane_id);
+                }
+                if (!next.current[0] && cur->current[0]) {
+                    snprintf(next.current, sizeof(next.current), "%s", cur->current);
+                }
+                *cur = next;
+                if (out_updated) *out_updated = true;
+                write_all_nonblock(cfd, "OK\n", 3);
+            } else {
+                write_all_nonblock(cfd, "RESIZE\n", 7);
+            }
+        }
+        close(cfd);
+    }
+}
+
+static bool send_ipc_message(const char *path, const char *msg, size_t len,
+                             char *reply, size_t reply_sz) {
+    if (reply && reply_sz > 0) reply[0] = '\0';
+    if (!path || !path[0]) return false;
+
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    if (strlen(path) >= sizeof(addr.sun_path)) return false;
+
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
+    int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    if (rc < 0 && errno != EINPROGRESS) {
+        if (errno == ECONNREFUSED) unlink(path);
+        close(fd);
+        return false;
+    }
+    if (rc < 0) {
+        struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+        if (poll(&pfd, 1, 60) <= 0) { close(fd); return false; }
+        int err = 0;
+        socklen_t elen = sizeof(err);
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &elen) != 0 || err != 0) {
+            close(fd);
+            return false;
+        }
+    }
+
+    write_all_nonblock(fd, msg, len);
+
+    bool got_reply = false;
+    if (reply && reply_sz > 1) {
+        size_t rlen = 0;
+        int64_t deadline = term_now_ms() + 80;
+        while (rlen + 1 < reply_sz) {
+            int rem = (int)(deadline - term_now_ms());
+            if (rem <= 0) break;
+            struct pollfd pfd = { .fd = fd, .events = POLLIN };
+            if (poll(&pfd, 1, rem) <= 0) break;
+            ssize_t n = read(fd, reply + rlen, reply_sz - 1 - rlen);
+            if (n <= 0) break;
+            rlen += (size_t)n;
+            reply[rlen] = '\0';
+            if (strchr(reply, '\n')) { got_reply = true; break; }
+        }
+        if (rlen > 0) got_reply = true;
+    }
+    close(fd);
+    return got_reply;
+}
+
+typedef enum {
+    QOP_NONE = 0,
+    QOP_CLOSE,
+    QOP_REOPEN,
+    QOP_ACTION
+} QueueOpKind;
+
+typedef struct {
+    QueueOpKind kind;
+    char        action_cmd[512];
+} QueueOp;
+
+#define NOTIFY_QUEUE_CAP 24
+
+static pid_t spawn_queued_op(const TmuxCfg *cfg, const NotifyOwned *cur, const QueueOp *op) {
+    if (!op || op->kind == QOP_NONE) return -1;
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        signal(SIGHUP, SIG_IGN);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        if (cfg->socket && cfg->socket[0]) {
+            setenv("TMUX_SESSION_SOCKET", cfg->socket, 1);
+        }
+        if (op->kind == QOP_ACTION) {
+            execl("/bin/sh", "sh", "-c", op->action_cmd, (char *)NULL);
+            _exit(127);
+        }
+        if (!cfg->ctl_script || !cfg->ctl_script[0]) _exit(1);
+
+        const char *sess = (cur && cur->current[0]) ? cur->current
+                         : ((cfg->current && cfg->current[0]) ? cfg->current : "");
+        const char *tty  = (cfg->client_tty && cfg->client_tty[0]) ? cfg->client_tty : "";
+        if (op->kind == QOP_CLOSE) {
+            /* Pass empty win_id/pane_id so session-ctl resolves the client's LIVE active tab/pane */
+            execlp("zsh", "zsh", "-f", cfg->ctl_script, "close", sess, "", "", tty, (char *)NULL);
+        } else if (op->kind == QOP_REOPEN) {
+            execlp("zsh", "zsh", "-f", cfg->ctl_script, "reopen", sess, tty, (char *)NULL);
+        }
+        _exit(127);
+    }
+    return pid;
+}
+
+static bool action_opens_modal(const char *cmd) {
+    if (!cmd) return false;
+    return strstr(cmd, "pick-popup") != NULL || strstr(cmd, "persist-popup") != NULL ||
+           strstr(cmd, "session-ctl.zsh jump") != NULL;
+}
+
+/* ============================================================================
+ * Live tmux root key-table discovery & universal key routing
+ * ============================================================================ */
+
+#define ROOT_KEY_MAX 128
+
+typedef struct {
+    char key[32];
+    char cmd[512];
+} RootBinding;
+
+typedef struct {
+    RootBinding items[ROOT_KEY_MAX];
+    int         count;
+    char        prefix[24];
+    char        prefix2[24];
+} RootKeyTable;
+
+static bool capture_tmux_stdout(const TmuxCfg *cfg, const char *const *extra, int nextra,
+                                StrBuf *out) {
+    sb_clear(out);
+    int pfd[2];
+    if (pipe(pfd) != 0) return false;
+    fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
+    fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
+
+    char *argv[24];
+    int n = 0;
+    argv[n++] = (char *)((cfg && cfg->tmux_bin && cfg->tmux_bin[0]) ? cfg->tmux_bin : "tmux");
+    if (cfg && cfg->socket && cfg->socket[0]) {
+        argv[n++] = (char *)"-L";
+        argv[n++] = (char *)cfg->socket;
+    }
+    for (int i = 0; i < nextra && n < 23; i++) {
+        argv[n++] = (char *)extra[i];
+    }
+    argv[n] = NULL;
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        return false;
+    }
+    if (pid == 0) {
+        close(pfd[0]);
+        dup2(pfd[1], STDOUT_FILENO);
+        close(pfd[1]);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    close(pfd[1]);
+
+    char buf[2048];
+    for (;;) {
+        ssize_t r = read(pfd[0], buf, sizeof(buf));
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
+        sb_append(out, buf, (size_t)r);
+    }
+    close(pfd[0]);
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
+/* Parses one line of `tmux list-keys -T root`, e.g.:
+ *   bind-key  -T root C-t   new-window -c "#{pane_current_path}"
+ *   bind-key -r -T root C-f copy-mode \; send-keys /
+ * Skips mouse/wheel bindings and unescapes `\;` -> `;` for `run-shell -C`. */
+bool notify_parse_root_key_line(const char *line, char *out_key, size_t key_sz,
+                                char *out_cmd, size_t cmd_sz) {
+    if (!line || !out_key || key_sz < 2 || !out_cmd || cmd_sz < 2) return false;
+    out_key[0] = '\0';
+    out_cmd[0] = '\0';
+
+    const char *p = line;
+    while (*p == ' ' || *p == '\t') p++;
+    if (strncmp(p, "bind-key", 8) != 0) return false;
+    p += 8;
+
+    /* Locate `-T root` */
+    const char *tpos = strstr(p, "-T");
+    if (!tpos) return false;
+    p = tpos + 2;
+    while (*p == ' ' || *p == '\t') p++;
+    if (strncmp(p, "root", 4) != 0 || (p[4] != ' ' && p[4] != '\t')) return false;
+    p += 4;
+    while (*p == ' ' || *p == '\t') p++;
+    if (!*p) return false;
+
+    /* Parse key token (handling tmux's quoting/escaping in list-keys output) */
+    size_t klen = 0;
+    if (*p == '\'' || *p == '"') {
+        char q = *p++;
+        while (*p && *p != q) {
+            if (*p == '\\' && q == '"' && p[1]) p++;
+            if (klen + 1 < key_sz) out_key[klen++] = *p;
+            p++;
+        }
+        if (*p == q) p++;
+    } else {
+        while (*p && *p != ' ' && *p != '\t') {
+            if (*p == '\\' && p[1]) p++;
+            if (klen + 1 < key_sz) out_key[klen++] = *p;
+            p++;
+        }
+    }
+    out_key[klen] = '\0';
+    if (klen == 0) return false;
+
+    /* Ignore mouse & scroll wheel bindings */
+    if (strncmp(out_key, "Mouse", 5) == 0 || strncmp(out_key, "Wheel", 5) == 0 ||
+        strstr(out_key, "Mouse") != NULL || strstr(out_key, "Wheel") != NULL) {
+        return false;
+    }
+
+    while (*p == ' ' || *p == '\t') p++;
+    if (!*p) return false;
+
+    /* Copy command while unescaping list-keys command separator `\;` -> `;` */
+    size_t clen = 0;
+    bool in_sq = false, in_dq = false;
+    while (*p && *p != '\r' && *p != '\n') {
+        if (*p == '\'' && !in_dq) in_sq = !in_sq;
+        else if (*p == '"' && !in_sq) in_dq = !in_dq;
+        if (!in_sq && !in_dq && *p == '\\' && p[1] == ';') {
+            if (clen + 1 < cmd_sz) out_cmd[clen++] = ';';
+            p += 2;
+            continue;
+        }
+        if (clen + 1 < cmd_sz) out_cmd[clen++] = *p;
+        p++;
+    }
+    while (clen > 0 && (out_cmd[clen - 1] == ' ' || out_cmd[clen - 1] == '\t')) clen--;
+    out_cmd[clen] = '\0';
+    return clen > 0;
+}
+
+static void trim_nl(char *s) {
+    size_t n = strlen(s);
+    while (n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r' || s[n - 1] == ' ')) s[--n] = '\0';
+}
+
+static void load_root_key_table(const TmuxCfg *cfg, RootKeyTable *kt) {
+    memset(kt, 0, sizeof(*kt));
+    StrBuf buf;
+    sb_init(&buf, 8192);
+
+    const char *lk_args[] = { "list-keys", "-T", "root" };
+    if (capture_tmux_stdout(cfg, lk_args, 3, &buf) && buf.len > 0) {
+        char *p = buf.data;
+        while (*p && kt->count < ROOT_KEY_MAX) {
+            char *nl = strchr(p, '\n');
+            if (nl) *nl = '\0';
+            RootBinding *b = &kt->items[kt->count];
+            if (notify_parse_root_key_line(p, b->key, sizeof(b->key), b->cmd, sizeof(b->cmd))) {
+                kt->count++;
+            }
+            if (!nl) break;
+            p = nl + 1;
+        }
+    }
+
+    const char *p1_args[] = { "show-options", "-gv", "prefix" };
+    if (capture_tmux_stdout(cfg, p1_args, 3, &buf) && buf.len > 0) {
+        snprintf(kt->prefix, sizeof(kt->prefix), "%s", buf.data);
+        trim_nl(kt->prefix);
+        if (strcmp(kt->prefix, "None") == 0) kt->prefix[0] = '\0';
+    }
+    const char *p2_args[] = { "show-options", "-gv", "prefix2" };
+    if (capture_tmux_stdout(cfg, p2_args, 3, &buf) && buf.len > 0) {
+        snprintf(kt->prefix2, sizeof(kt->prefix2), "%s", buf.data);
+        trim_nl(kt->prefix2);
+        if (strcmp(kt->prefix2, "None") == 0) kt->prefix2[0] = '\0';
+    }
+    sb_free(&buf);
+}
+
+static const char *root_table_find(const RootKeyTable *kt, const char *key_name) {
+    if (!kt || !key_name || !key_name[0]) return NULL;
+    for (int i = 0; i < kt->count; i++) {
+        if (strcmp(kt->items[i].key, key_name) == 0) return kt->items[i].cmd;
+    }
+    return NULL;
+}
+
+static bool is_prefix_key(const RootKeyTable *kt, const char *key_name) {
+    if (!kt || !key_name || !key_name[0]) return false;
+    return (kt->prefix[0] && strcmp(kt->prefix, key_name) == 0) ||
+           (kt->prefix2[0] && strcmp(kt->prefix2, key_name) == 0);
+}
+
+static bool root_cmd_is_purgatory_close(const char *cmd) {
+    return cmd && strstr(cmd, "session-ctl.zsh close ") != NULL;
+}
+
+static bool root_cmd_is_purgatory_reopen(const char *cmd) {
+    return cmd && strstr(cmd, "session-ctl.zsh reopen ") != NULL;
+}
+
+static bool root_cmd_needs_dismiss(const char *cmd) {
+    if (!cmd) return false;
+    return strstr(cmd, "pick-popup") != NULL ||
+           strstr(cmd, "persist-popup") != NULL ||
+           strstr(cmd, "quit-session") != NULL ||
+           strstr(cmd, "session-ctl.zsh detach") != NULL ||
+           strstr(cmd, "copy-mode") != NULL ||
+           strstr(cmd, "command-prompt") != NULL ||
+           strstr(cmd, "display-popup") != NULL ||
+           strstr(cmd, "display-menu") != NULL ||
+           strstr(cmd, "choose-") != NULL ||
+           strstr(cmd, "switch-client") != NULL ||
+           strstr(cmd, "detach-client") != NULL ||
+           strstr(cmd, "suspend-client") != NULL ||
+           strstr(cmd, "kill-session") != NULL ||
+           strstr(cmd, "read-scrollback") != NULL;
+}
+
+/* Refreshes `cur->current` and `cur->pane_id` from the client's LIVE active pane so
+ * typing immediately after Ctrl+T / Ctrl+N / Ctrl+1..9 lands in the newly focused pane. */
+static void refresh_live_target(const TmuxCfg *cfg, NotifyOwned *cur) {
+    StrBuf out;
+    sb_init(&out, 256);
+
+    if (cfg && cfg->client_tty && cfg->client_tty[0]) {
+        const char *lc_args[] = { "list-clients", "-F", "#{client_tty}\t#{session_name}" };
+        if (capture_tmux_stdout(cfg, lc_args, 3, &out) && out.len > 0) {
+            char *p = out.data;
+            while (*p) {
+                char *nl = strchr(p, '\n');
+                if (nl) *nl = '\0';
+                char *tab = strchr(p, '\t');
+                if (tab) {
+                    *tab = '\0';
+                    if (strcmp(p, cfg->client_tty) == 0 && tab[1]) {
+                        snprintf(cur->current, sizeof(cur->current), "%s", tab + 1);
+                        break;
+                    }
+                }
+                if (!nl) break;
+                p = nl + 1;
+            }
+        }
+    }
+
+    char tgt[140];
+    if (cur->current[0]) {
+        snprintf(tgt, sizeof(tgt), "=%s:", cur->current);
+        const char *dm_args[] = { "display-message", "-t", tgt, "-p", "#{pane_id}" };
+        if (capture_tmux_stdout(cfg, dm_args, 5, &out) && out.len > 0) {
+            trim_nl(out.data);
+            if (out.data[0] == '%') {
+                snprintf(cur->pane_id, sizeof(cur->pane_id), "%s", out.data);
+            }
+        }
+    }
+    sb_free(&out);
+}
+
+/* Runs a non-modal bound tmux command (e.g. new-window, select-window, split-window)
+ * WITHOUT closing the floating toast card, then refreshes the live target pane. */
+static void run_bound_tmux_inplace(const TmuxCfg *cfg, NotifyOwned *cur, const char *tmux_cmd) {
+    if (!tmux_cmd || !tmux_cmd[0]) return;
+    bool bg = (strstr(tmux_cmd, "run-shell") != NULL);
+
+    char *argv[16];
+    int n = 0;
+    argv[n++] = (char *)((cfg->tmux_bin && cfg->tmux_bin[0]) ? cfg->tmux_bin : "tmux");
+    if (cfg->socket && cfg->socket[0]) {
+        argv[n++] = (char *)"-L";
+        argv[n++] = (char *)cfg->socket;
+    }
+    argv[n++] = (char *)"run-shell";
+    if (bg) argv[n++] = (char *)"-b";
+    argv[n++] = (char *)"-C";
+    if (cur && cur->pane_id[0]) {
+        argv[n++] = (char *)"-t";
+        argv[n++] = (char *)cur->pane_id;
+    }
+    argv[n++] = (char *)tmux_cmd;
+    argv[n] = NULL;
+
+    pid_t pid = fork();
+    if (pid < 0) return;
+    if (pid == 0) {
+        signal(SIGHUP, SIG_IGN);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    if (!bg) {
+        refresh_live_target(cfg, cur);
+    }
+}
+
 static size_t encode_key_bytes(const InputEvent *ev, uint8_t *dst, size_t cap) {
-    if (!ev || ev->type != EV_KEY || cap < 8) return 0;
+    if (!ev || ev->type != EV_KEY || cap == 0) return 0;
+    if (ev->raw_len > 0) {
+        size_t n = ev->raw_len;
+        if (n > cap) n = cap;
+        memcpy(dst, ev->raw, n);
+        return n;
+    }
+    if (cap < 8) return 0;
     switch (ev->key) {
         case KEY_CHAR:
             if (ev->utf8[0]) {
@@ -449,7 +1180,66 @@ static void exec_action_after_close(const TmuxCfg *cfg, const char *action_cmd) 
     execvp(argv[0], argv);
 }
 
+static void exec_tmux_cmd_after_close(const TmuxCfg *cfg, const char *pane_id, const char *tmux_cmd) {
+    if (!tmux_cmd || !tmux_cmd[0]) return;
+    signal(SIGHUP, SIG_IGN);
+
+    char *argv[18];
+    int n = 0;
+    argv[n++] = (char *)((cfg->tmux_bin && cfg->tmux_bin[0]) ? cfg->tmux_bin : "tmux");
+    if (cfg->socket && cfg->socket[0]) {
+        argv[n++] = (char *)"-L";
+        argv[n++] = (char *)cfg->socket;
+    }
+    argv[n++] = (char *)"display-popup";
+    if (cfg->client_tty && cfg->client_tty[0]) {
+        argv[n++] = (char *)"-c";
+        argv[n++] = (char *)cfg->client_tty;
+    }
+    argv[n++] = (char *)"-C";
+    argv[n++] = (char *)";";
+    argv[n++] = (char *)"run-shell";
+    argv[n++] = (char *)"-b";
+    argv[n++] = (char *)"-C";
+    if (pane_id && pane_id[0]) {
+        argv[n++] = (char *)"-t";
+        argv[n++] = (char *)pane_id;
+    }
+    argv[n++] = (char *)tmux_cmd;
+    argv[n] = NULL;
+    execvp(argv[0], argv);
+}
+
+static void exec_prefix_after_close(const TmuxCfg *cfg) {
+    signal(SIGHUP, SIG_IGN);
+
+    char *argv[16];
+    int n = 0;
+    argv[n++] = (char *)((cfg->tmux_bin && cfg->tmux_bin[0]) ? cfg->tmux_bin : "tmux");
+    if (cfg->socket && cfg->socket[0]) {
+        argv[n++] = (char *)"-L";
+        argv[n++] = (char *)cfg->socket;
+    }
+    argv[n++] = (char *)"display-popup";
+    if (cfg->client_tty && cfg->client_tty[0]) {
+        argv[n++] = (char *)"-c";
+        argv[n++] = (char *)cfg->client_tty;
+    }
+    argv[n++] = (char *)"-C";
+    argv[n++] = (char *)";";
+    argv[n++] = (char *)"switch-client";
+    if (cfg->client_tty && cfg->client_tty[0]) {
+        argv[n++] = (char *)"-c";
+        argv[n++] = (char *)cfg->client_tty;
+    }
+    argv[n++] = (char *)"-T";
+    argv[n++] = (char *)"prefix";
+    argv[n] = NULL;
+    execvp(argv[0], argv);
+}
+
 static int run_popup_inner(const TmuxCfg *cfg, const NotifyOpts *opts) {
+    signal(SIGPIPE, SIG_IGN);
     if (!term_init(false, true)) return 1;
 
     char bg_hex[16] = {0}, fg_hex[16] = {0};
@@ -464,11 +1254,26 @@ static int run_popup_inner(const TmuxCfg *cfg, const NotifyOpts *opts) {
     HitList hits;
     ui_hits_clear(&hits);
 
-    int def_w = 48, def_h = 6;
-    notify_card_size(opts, &def_w, &def_h);
+    NotifyOwned cur;
+    notify_owned_from_opts(&cur, cfg, opts);
 
-    int duration = (opts->duration_ms > 0) ? opts->duration_ms : 2800;
-    int64_t remaining_ms = duration;
+    /* Dynamically snapshot the live tmux root key table + prefix key so EVERY
+     * global keybind (Ctrl+T, Ctrl+N, Ctrl+1..9, Ctrl+Left/Right, Ctrl+B, etc.)
+     * works natively even while a toast is floating over the screen. */
+    RootKeyTable kt;
+    load_root_key_table(cfg, &kt);
+
+    int def_w = 50, def_h = 6;
+    NotifyOpts cur_view = notify_owned_view(&cur);
+    notify_card_size(&cur_view, &def_w, &def_h);
+
+    char sock_path[128] = {0};
+    dev_t sock_dev = 0;
+    ino_t sock_ino = 0;
+    notify_socket_path(cfg, sock_path, sizeof(sock_path));
+    int srv_fd = open_ipc_server(sock_path, &sock_dev, &sock_ino);
+
+    int64_t remaining_ms = cur.duration_ms;
     int64_t last_tick_ms = term_now_ms();
     int64_t hover_until_ms = 0;
 
@@ -479,13 +1284,48 @@ static int run_popup_inner(const TmuxCfg *cfg, const NotifyOpts *opts) {
     bool dirty = true;
 
     bool do_action = false;
-    bool do_picker = false;
-    bool do_persist = false;
-    bool do_reopen = false;
-    bool do_close = false;
-    bool do_quit = false;
+    bool do_prefix = false;
+    char post_close_tmux_cmd[512] = {0};
+
+    /* Serialized FIFO queue for non-closing rapid Ctrl+W / Ctrl+Shift+T / Resurrect clicks */
+    QueueOp op_q[NOTIFY_QUEUE_CAP];
+    int q_head = 0, q_tail = 0, q_count = 0;
+    pid_t inflight_pid = -1;
+
+    int cur_cols = def_w, cur_rows = def_h;
+    term_get_size(&cur_cols, &cur_rows);
 
     for (;;) {
+        /* Reap completed in-place close/reopen child & launch next queued op */
+        if (inflight_pid > 0) {
+            int st = 0;
+            pid_t done = waitpid(inflight_pid, &st, WNOHANG);
+            if (done > 0 || (done < 0 && errno == ECHILD)) {
+                inflight_pid = -1;
+            }
+        }
+        if (inflight_pid <= 0 && q_count > 0) {
+            QueueOp next_op = op_q[q_head];
+            q_head = (q_head + 1) % NOTIFY_QUEUE_CAP;
+            q_count--;
+            inflight_pid = spawn_queued_op(cfg, &cur, &next_op);
+        }
+
+        /* Drain any pending live IPC updates / dismiss commands */
+        bool ipc_updated = false, ipc_dismiss = false;
+        handle_ipc_clients(srv_fd, &cur, cur_cols, cur_rows, &ipc_updated, &ipc_dismiss);
+        if (ipc_dismiss) {
+            q_head = q_tail = q_count = 0;
+            break;
+        }
+        if (ipc_updated) {
+            cur_view = notify_owned_view(&cur);
+            remaining_ms = cur.duration_ms;
+            last_tick_ms = term_now_ms();
+            last_secs = -1;
+            dirty = true;
+        }
+
         int64_t now = term_now_ms();
         if (card_hovered && now >= hover_until_ms) {
             card_hovered = false;
@@ -493,7 +1333,7 @@ static int run_popup_inner(const TmuxCfg *cfg, const NotifyOpts *opts) {
             press_kind = 0;
             dirty = true;
         }
-        if (!card_hovered) {
+        if (!card_hovered && inflight_pid <= 0 && q_count == 0) {
             remaining_ms -= (now - last_tick_ms);
         }
         last_tick_ms = now;
@@ -507,10 +1347,10 @@ static int run_popup_inner(const TmuxCfg *cfg, const NotifyOpts *opts) {
         }
 
         if (dirty) {
-            int cols = def_w, rows = def_h;
-            term_get_size(&cols, &rows);
-            screen_resize(&sc, cols, rows);
-            notify_draw_card(&sc, &theme, &hits, opts, cols, rows,
+            term_get_size(&cur_cols, &cur_rows);
+            screen_resize(&sc, cur_cols, cur_rows);
+            cur_view = notify_owned_view(&cur);
+            notify_draw_card(&sc, &theme, &hits, &cur_view, cur_cols, cur_rows,
                              card_hovered, hov_kind, press_kind, secs_left);
             if (screen_present(&sc, &theme, &out) > 0) {
                 term_flush_frame(&out);
@@ -518,11 +1358,29 @@ static int run_popup_inner(const TmuxCfg *cfg, const NotifyOpts *opts) {
             dirty = false;
         }
 
-        int wait_ms = (card_hovered || remaining_ms > 80) ? 80 : (int)remaining_ms;
+        int wait_ms = (inflight_pid > 0 || q_count > 0) ? 25
+                    : ((card_hovered || remaining_ms > 80) ? 80 : (int)remaining_ms);
         if (wait_ms < 10) wait_ms = 10;
 
         InputEvent ev;
-        if (!term_poll_event(wait_ms, &ev)) continue;
+        bool ipc_ready = false;
+        bool got_ev = term_poll_event_ex(wait_ms, &ev, srv_fd, &ipc_ready);
+        if (ipc_ready) {
+            bool u = false, d = false;
+            handle_ipc_clients(srv_fd, &cur, cur_cols, cur_rows, &u, &d);
+            if (d) {
+                q_head = q_tail = q_count = 0;
+                break;
+            }
+            if (u) {
+                cur_view = notify_owned_view(&cur);
+                remaining_ms = cur.duration_ms;
+                last_tick_ms = term_now_ms();
+                last_secs = -1;
+                dirty = true;
+            }
+        }
+        if (!got_ev) continue;
         if (ev.type == EV_EOF) break;
         if (ev.type == EV_RESIZE) { dirty = true; continue; }
 
@@ -542,145 +1400,138 @@ static int run_popup_inner(const TmuxCfg *cfg, const NotifyOpts *opts) {
             } else if (ev.button == MOUSE_LEFT && ev.mouse_act == MOUSE_ACT_UP) {
                 int act = (press_kind == hov_kind) ? press_kind : 0;
                 if (press_kind != 0) { press_kind = 0; dirty = true; }
-                if (act == NHIT_ACTION && has_action(opts)) {
-                    do_action = true;
-                    break;
-                }
-                if (act == NHIT_CLOSE || act == NHIT_CARD || !h) {
+                cur_view = notify_owned_view(&cur);
+                if (act == NHIT_ACTION && has_action(&cur_view)) {
+                    if (action_opens_modal(cur.action_cmd)) {
+                        do_action = true;
+                        break;
+                    }
+                    /* Execute non-modal actions (e.g. Resurrect) in-place so the card updates cleanly */
+                    if (q_count < NOTIFY_QUEUE_CAP) {
+                        QueueOp *slot = &op_q[q_tail];
+                        slot->kind = QOP_ACTION;
+                        snprintf(slot->action_cmd, sizeof(slot->action_cmd), "%s", cur.action_cmd);
+                        q_tail = (q_tail + 1) % NOTIFY_QUEUE_CAP;
+                        q_count++;
+                    }
+                } else if (act == NHIT_CLOSE || act == NHIT_CARD || !h) {
                     break;
                 }
             }
         } else if (ev.type == EV_KEY) {
-            if (ev.key == KEY_CTRL && ev.ch == 's') {
-                do_picker = true;
+            /* 1. Tmux prefix key (e.g. Ctrl+B) -> dismiss toast & enter native prefix key table */
+            if (is_prefix_key(&kt, ev.tmux_key)) {
+                do_prefix = true;
                 break;
             }
-            if (ev.key == KEY_CTRL && ev.ch == 'p') {
-                do_persist = true;
-                break;
-            }
-            if (ev.key == KEY_CTRL && ev.ch == 'w') {
-                do_close = true;
-                break;
-            }
-            if (ev.key == KEY_CTRL && ev.ch == 'q') {
-                do_quit = true;
-                break;
-            }
-            if (ev.key == KEY_CHAR && strcmp(ev.utf8, "\xee\x80\x95") == 0) {
-                /* Ghostty Ctrl+Shift+T (U+E015) -> resurrect from purgatory */
-                do_reopen = true;
-                break;
-            }
-            uint8_t batch[64];
-            size_t blen = encode_key_bytes(&ev, batch, sizeof(batch));
-            while (blen + 8 <= sizeof(batch)) {
-                InputEvent next;
-                if (!term_poll_event(0, &next)) break;
-                if (next.type == EV_KEY) {
-                    if (next.key == KEY_CTRL && next.ch == 's') { do_picker = true; break; }
-                    if (next.key == KEY_CTRL && next.ch == 'p') { do_persist = true; break; }
-                    if (next.key == KEY_CTRL && next.ch == 'w') { do_close = true; break; }
-                    if (next.key == KEY_CTRL && next.ch == 'q') { do_quit = true; break; }
-                    if (next.key == KEY_CHAR && strcmp(next.utf8, "\xee\x80\x95") == 0) {
-                        do_reopen = true;
-                        break;
+
+            /* 2. Any bound global (`-T root`) tmux shortcut -> execute natively! */
+            const char *bound_cmd = root_table_find(&kt, ev.tmux_key);
+            if (bound_cmd) {
+                if (root_cmd_is_purgatory_close(bound_cmd) && cfg->ctl_script && cfg->ctl_script[0]) {
+                    if (q_count < NOTIFY_QUEUE_CAP) {
+                        op_q[q_tail].kind = QOP_CLOSE;
+                        op_q[q_tail].action_cmd[0] = '\0';
+                        q_tail = (q_tail + 1) % NOTIFY_QUEUE_CAP;
+                        q_count++;
                     }
-                    blen += encode_key_bytes(&next, batch + blen, sizeof(batch) - blen);
-                } else {
+                    continue;
+                }
+                if (root_cmd_is_purgatory_reopen(bound_cmd) && cfg->ctl_script && cfg->ctl_script[0]) {
+                    if (q_count < NOTIFY_QUEUE_CAP) {
+                        op_q[q_tail].kind = QOP_REOPEN;
+                        op_q[q_tail].action_cmd[0] = '\0';
+                        q_tail = (q_tail + 1) % NOTIFY_QUEUE_CAP;
+                        q_count++;
+                    }
+                    continue;
+                }
+                if (root_cmd_needs_dismiss(bound_cmd)) {
+                    snprintf(post_close_tmux_cmd, sizeof(post_close_tmux_cmd), "%s", bound_cmd);
                     break;
                 }
+                run_bound_tmux_inplace(cfg, &cur, bound_cmd);
+                continue;
+            }
+
+            /* 3. Unbound normal typing -> batch consecutive unbound keys & forward to live pane */
+            uint8_t batch[64];
+            size_t blen = encode_key_bytes(&ev, batch, sizeof(batch));
+            QueueOpKind deferred_op = QOP_NONE;
+            const char *deferred_inplace_cmd = NULL;
+            while (blen + 16 <= sizeof(batch)) {
+                InputEvent next;
+                if (!term_poll_event(0, &next)) break;
+                if (next.type != EV_KEY) break;
+                if (is_prefix_key(&kt, next.tmux_key)) {
+                    do_prefix = true;
+                    break;
+                }
+                const char *ncmd = root_table_find(&kt, next.tmux_key);
+                if (ncmd) {
+                    if (root_cmd_is_purgatory_close(ncmd) && cfg->ctl_script && cfg->ctl_script[0]) {
+                        deferred_op = QOP_CLOSE;
+                    } else if (root_cmd_is_purgatory_reopen(ncmd) && cfg->ctl_script && cfg->ctl_script[0]) {
+                        deferred_op = QOP_REOPEN;
+                    } else if (root_cmd_needs_dismiss(ncmd)) {
+                        snprintf(post_close_tmux_cmd, sizeof(post_close_tmux_cmd), "%s", ncmd);
+                    } else {
+                        deferred_inplace_cmd = ncmd;
+                    }
+                    break;
+                }
+                blen += encode_key_bytes(&next, batch + blen, sizeof(batch) - blen);
             }
             if (blen > 0) {
-                forward_bytes_to_pane(cfg, opts->pane_id, batch, blen);
+                forward_bytes_to_pane(cfg, cur.pane_id, batch, blen);
             }
-            if (do_picker || do_persist || do_reopen || do_close || do_quit) break;
+            if (deferred_op != QOP_NONE && q_count < NOTIFY_QUEUE_CAP) {
+                op_q[q_tail].kind = deferred_op;
+                op_q[q_tail].action_cmd[0] = '\0';
+                q_tail = (q_tail + 1) % NOTIFY_QUEUE_CAP;
+                q_count++;
+            } else if (deferred_inplace_cmd) {
+                run_bound_tmux_inplace(cfg, &cur, deferred_inplace_cmd);
+            }
+            if (do_prefix || post_close_tmux_cmd[0]) break;
         }
     }
 
+    close_ipc_server(srv_fd, sock_path, sock_dev, sock_ino);
     sb_free(&out);
     screen_free(&sc);
     term_shutdown();
 
-    if (do_picker) {
-        tmux_open_picker_popup(cfg);
-    } else if (do_persist && cfg->ctl_script && cfg->ctl_script[0]) {
-        StrBuf pcmd;
-        sb_init(&pcmd, 256);
-        if (cfg->socket && cfg->socket[0]) {
-            sb_puts(&pcmd, "TMUX_SESSION_SOCKET=");
-            sb_append_sh_quoted(&pcmd, cfg->socket);
-            sb_putc(&pcmd, ' ');
-        }
-        sb_append_sh_arg(&pcmd, "zsh");
-        sb_append_sh_arg(&pcmd, "-f");
-        sb_append_sh_arg(&pcmd, cfg->ctl_script);
-        sb_append_sh_arg(&pcmd, "persist-popup");
-        if (cfg->current && cfg->current[0]) sb_append_sh_arg(&pcmd, cfg->current);
-        if (cfg->client_tty && cfg->client_tty[0]) sb_append_sh_arg(&pcmd, cfg->client_tty);
-        exec_action_after_close(cfg, pcmd.data);
-        sb_free(&pcmd);
-    } else if (do_reopen && cfg->ctl_script && cfg->ctl_script[0]) {
-        StrBuf rcmd;
-        sb_init(&rcmd, 256);
-        if (cfg->socket && cfg->socket[0]) {
-            sb_puts(&rcmd, "TMUX_SESSION_SOCKET=");
-            sb_append_sh_quoted(&rcmd, cfg->socket);
-            sb_putc(&rcmd, ' ');
-        }
-        sb_append_sh_arg(&rcmd, "zsh");
-        sb_append_sh_arg(&rcmd, "-f");
-        sb_append_sh_arg(&rcmd, cfg->ctl_script);
-        sb_append_sh_arg(&rcmd, "reopen");
-        sb_append_sh_arg(&rcmd, (cfg->current && cfg->current[0]) ? cfg->current : "");
-        sb_append_sh_arg(&rcmd, (cfg->client_tty && cfg->client_tty[0]) ? cfg->client_tty : "");
-        exec_action_after_close(cfg, rcmd.data);
-        sb_free(&rcmd);
-    } else if (do_close && cfg->ctl_script && cfg->ctl_script[0]) {
-        StrBuf ccmd;
-        sb_init(&ccmd, 256);
-        if (cfg->socket && cfg->socket[0]) {
-            sb_puts(&ccmd, "TMUX_SESSION_SOCKET=");
-            sb_append_sh_quoted(&ccmd, cfg->socket);
-            sb_putc(&ccmd, ' ');
-        }
-        sb_append_sh_arg(&ccmd, "zsh");
-        sb_append_sh_arg(&ccmd, "-f");
-        sb_append_sh_arg(&ccmd, cfg->ctl_script);
-        sb_append_sh_arg(&ccmd, "close");
-        sb_append_sh_arg(&ccmd, (cfg->current && cfg->current[0]) ? cfg->current : "");
-        sb_append_sh_arg(&ccmd, "");
-        sb_append_sh_arg(&ccmd, (opts->pane_id && opts->pane_id[0]) ? opts->pane_id : "");
-        sb_append_sh_arg(&ccmd, (cfg->client_tty && cfg->client_tty[0]) ? cfg->client_tty : "");
-        exec_action_after_close(cfg, ccmd.data);
-        sb_free(&ccmd);
-    } else if (do_quit && cfg->ctl_script && cfg->ctl_script[0]) {
-        StrBuf qcmd;
-        sb_init(&qcmd, 256);
-        if (cfg->socket && cfg->socket[0]) {
-            sb_puts(&qcmd, "TMUX_SESSION_SOCKET=");
-            sb_append_sh_quoted(&qcmd, cfg->socket);
-            sb_putc(&qcmd, ' ');
-        }
-        sb_append_sh_arg(&qcmd, "zsh");
-        sb_append_sh_arg(&qcmd, "-f");
-        sb_append_sh_arg(&qcmd, cfg->ctl_script);
-        sb_append_sh_arg(&qcmd, "quit-session");
-        sb_append_sh_arg(&qcmd, (cfg->current && cfg->current[0]) ? cfg->current : "");
-        sb_append_sh_arg(&qcmd, (cfg->client_tty && cfg->client_tty[0]) ? cfg->client_tty : "");
-        exec_action_after_close(cfg, qcmd.data);
-        sb_free(&qcmd);
-    } else if (do_action) {
-        exec_action_after_close(cfg, opts->action_cmd);
+    if (do_prefix) {
+        exec_prefix_after_close(cfg);
+    } else if (post_close_tmux_cmd[0]) {
+        exec_tmux_cmd_after_close(cfg, cur.pane_id, post_close_tmux_cmd);
+    } else if (do_action && cur.action_cmd[0]) {
+        exec_action_after_close(cfg, cur.action_cmd);
     }
     return 0;
 }
 
 static int launch_popup_toast(const TmuxCfg *cfg, const NotifyOpts *opts) {
+    signal(SIGPIPE, SIG_IGN);
     if (!cfg->self_bin || !cfg->self_bin[0]) return 1;
 
-    int w = 48, h = 6;
+    int w = 50, h = 6;
     notify_card_size(opts, &w, &h);
+
+    /* Fast path: if a compatible toast is already visible on this client, update it in-place
+     * over its Unix domain socket for 100% flicker-free transitions (zero popup teardown). */
+    char sock_path[128] = {0};
+    notify_socket_path(cfg, sock_path, sizeof(sock_path));
+    StrBuf msg;
+    sb_init(&msg, 512);
+    encode_update_msg(cfg, opts, w, h, &msg);
+    char reply[32] = {0};
+    bool sent = send_ipc_message(sock_path, msg.data, msg.len, reply, sizeof(reply));
+    sb_free(&msg);
+    if (sent && strncmp(reply, "OK", 2) == 0) {
+        return 0;
+    }
 
     StrBuf cmd;
     sb_init(&cmd, 512);
@@ -716,6 +1567,10 @@ static int launch_popup_toast(const TmuxCfg *cfg, const NotifyOpts *opts) {
     if (opts->icon && opts->icon[0]) {
         sb_append_sh_arg(&cmd, "--icon");
         sb_append_sh_arg(&cmd, opts->icon);
+    }
+    if (opts->context && opts->context[0]) {
+        sb_append_sh_arg(&cmd, "--context");
+        sb_append_sh_arg(&cmd, opts->context);
     }
     sb_append_sh_arg(&cmd, "--title");
     sb_append_sh_arg(&cmd, opts->title ? opts->title : "");
@@ -813,7 +1668,16 @@ static int launch_popup_toast(const TmuxCfg *cfg, const NotifyOpts *opts) {
 }
 
 int notify_run(const TmuxCfg *cfg, const NotifyOpts *opts) {
-    if (!cfg || !opts || !opts->title || !opts->title[0]) return 1;
+    if (!cfg || !opts) return 1;
+    if (opts->dismiss_mode) {
+        signal(SIGPIPE, SIG_IGN);
+        char sock_path[128] = {0};
+        notify_socket_path(cfg, sock_path, sizeof(sock_path));
+        char reply[16] = {0};
+        send_ipc_message(sock_path, "CLOSE\n", 6, reply, sizeof(reply));
+        return 0;
+    }
+    if (!opts->title || !opts->title[0]) return 1;
     if (opts->popup_inner) {
         return run_popup_inner(cfg, opts);
     }

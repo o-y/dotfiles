@@ -1,4 +1,5 @@
 #include "common/tmux_api.h"
+#include "home/home.h"
 #include "notify/notify.h"
 #include "persist/persist.h"
 #include "picker/picker.h"
@@ -10,7 +11,7 @@
 
 static void usage(void) {
     fprintf(stderr,
-            "usage: tmux-tui <pick|persist|notify|purgatory-reap> [--tmux BIN] [--socket SOCK] "
+            "usage: tmux-tui <pick|persist|notify|home|purgatory-reap> [--tmux BIN] [--socket SOCK] "
             "[--primary NAME] [--grace N] [--ctl SCRIPT] [--current SESS] "
             "[--client TTY] [--attach]\n");
 }
@@ -90,12 +91,16 @@ int main(int argc, char **argv) {
             nopts.action_cmd = argv[++i];
         } else if (strcmp(argv[i], "--pane") == 0 && i + 1 < argc) {
             nopts.pane_id = argv[++i];
+        } else if (strcmp(argv[i], "--context") == 0 && i + 1 < argc) {
+            nopts.context = argv[++i];
         } else if ((strcmp(argv[i], "--duration") == 0 || strcmp(argv[i], "-d") == 0) && i + 1 < argc) {
             nopts.duration_ms = (int)strtol(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--popup-inner") == 0) {
             nopts.popup_inner = true;
         } else if (strcmp(argv[i], "--sync") == 0) {
             nopts.sync_mode = true;
+        } else if (strcmp(argv[i], "--dismiss") == 0) {
+            nopts.dismiss_mode = true;
         } else if (strcmp(subcmd, "notify") == 0 && argv[i][0] != '-' && !nopts.title) {
             nopts.title = argv[i];
         }
@@ -109,6 +114,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(subcmd, "notify") == 0) {
         return notify_run(&cfg, &nopts);
+    }
+    if (strcmp(subcmd, "home") == 0) {
+        return home_run(&cfg);
     }
     if (strcmp(subcmd, "purgatory-reap") == 0) {
         return purgatory_reap_run(&cfg, purgatory_ttl, reap_once);

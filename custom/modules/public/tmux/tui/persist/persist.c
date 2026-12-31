@@ -78,7 +78,9 @@ static void draw_primary_card(Screen *sc, const Theme *t, HitList *hits,
         }
         CellStyle bd = style_make(t, t->ansi[4], 34, bg, 49, ATTR_NONE);
         screen_box(sc, ox, oy, cw, ch, bd, bg_st, true);
-        screen_put_str(sc, ox + 2, oy, cw - 4, " 󰐃 Persist Session ",
+        const char *ptitle = " PERSIST SESSION ";
+        int ptw = utf8_str_width(ptitle);
+        screen_put_str(sc, ox + (cw - ptw) / 2, oy, ptw, ptitle,
                        style_make(t, t->fg, 39, bg, 49, ATTR_BOLD));
     } else {
         screen_clear(sc, bg_st);
@@ -97,17 +99,20 @@ static void draw_primary_card(Screen *sc, const Theme *t, HitList *hits,
     screen_put_str(sc, ix, iy + 2, inner_w, "Stays alive when you close this window and", sub);
     screen_put_str(sc, ix, iy + 3, inner_w, "resumes automatically next time you open one.", sub);
 
-    /* Rounded tactile action buttons */
+    /* Primary action pill first, followed by quiet clickable inline close hint */
     int btn_y = iy + 5;
     int bx = ix;
-    bx += ui_draw_action(sc, t, hits, bx, btn_y, NULL, NULL, "press any key to close",
-                         BTN_DEFAULT, hov_kind == PHIT_ANY_CLOSE, press_kind == PHIT_ANY_CLOSE,
-                         bg, PHIT_ANY_CLOSE, 0) + 2;
     if (!framed) {
-        ui_draw_action(sc, t, hits, bx, btn_y, "^s", NULL, "sessions",
-                       BTN_DEFAULT, hov_kind == PHIT_PICKER, press_kind == PHIT_PICKER,
-                       bg, PHIT_PICKER, 0);
+        bx += ui_draw_action(sc, t, hits, bx, btn_y, "^s", NULL, "sessions",
+                             BTN_DEFAULT, hov_kind == PHIT_PICKER, press_kind == PHIT_PICKER,
+                             bg, PHIT_PICKER, 0) + 2;
     }
+    const char *hint = framed ? "press any key to close" : "or press any key to close";
+    int hw = utf8_str_width(hint);
+    bool h_hot = (hov_kind == PHIT_ANY_CLOSE || press_kind == PHIT_ANY_CLOSE);
+    screen_put_str(sc, bx, btn_y, ix + inner_w - bx, hint,
+                   style_make(t, h_hot ? t->fg_sub : t->fg_muted, h_hot ? 37 : 90, bg, 49, ATTR_NONE));
+    ui_hits_add(hits, bx, btn_y, hw, 1, PHIT_ANY_CLOSE, 0, 0);
 }
 
 static void draw_persist_form(Screen *sc, const Theme *t, HitList *hits,
@@ -129,7 +134,9 @@ static void draw_persist_form(Screen *sc, const Theme *t, HitList *hits,
         }
         CellStyle bd = style_make(t, t->ansi[4], 34, bg, 49, ATTR_NONE);
         screen_box(sc, ox, oy, cw, ch, bd, bg_st, true);
-        screen_put_str(sc, ox + 2, oy, cw - 4, " 󰐃 Persist Session ",
+        const char *ptitle = " PERSIST SESSION ";
+        int ptw = utf8_str_width(ptitle);
+        screen_put_str(sc, ox + (cw - ptw) / 2, oy, ptw, ptitle,
                        style_make(t, t->fg, 39, bg, 49, ATTR_BOLD));
     } else {
         screen_clear(sc, bg_st);
@@ -213,7 +220,7 @@ static void draw_persist_form(Screen *sc, const Theme *t, HitList *hits,
     /* Rounded tactile pill buttons */
     int btn_y = box_y + 5;
     int bx = ix;
-    bx += ui_draw_action(sc, t, hits, bx, btn_y, "↵", NULL, "confirm",
+    bx += ui_draw_action(sc, t, hits, bx, btn_y, UI_ENTER_GLYPH, NULL, "confirm",
                          st == PVAL_OK ? BTN_ACCENT : BTN_DEFAULT,
                          hov_kind == PHIT_CONFIRM, press_kind == PHIT_CONFIRM,
                          bg, PHIT_CONFIRM, 0) + 2;

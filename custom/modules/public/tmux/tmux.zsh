@@ -38,6 +38,7 @@ tm() {
     print -r -- "${c_mut}commands:${c_rst}"
     print -r -- "  ${c_blu}ls${c_rst}                           list persisted and ephemeral sessions (default)"
     print -r -- "  ${c_blu}pick${c_rst}                         open the floating interactive session picker (Ctrl+S)"
+    print -r -- "  ${c_blu}home${c_rst}                         show the animated homescreen"
     print -r -- "  ${c_blu}new${c_rst} <name>                   create (persisted) and attach to a session"
     print -r -- "  ${c_blu}attach${c_rst} <name>                attach or switch to an existing session"
     print -r -- "  ${c_blu}persist${c_rst} [name]               promote current session (floating modal if name omitted)"
@@ -210,6 +211,15 @@ tm() {
         else
           zsh -f "$ctl" pick
         fi
+        ;;
+
+      home|homescreen)
+        local cur="" tty=""
+        if [[ -n "${TMUX-}" ]]; then
+          cur="$(_tm_current_session 2>/dev/null)" || cur=""
+          tty="$(tmux display-message -p '#{client_tty}' 2>/dev/null)" || tty=""
+        fi
+        zsh -f "$ctl" homescreen "$cur" "$tty"
         ;;
 
       new|create)
@@ -452,6 +462,7 @@ _tm() {
   subcommands=(
     'ls:List persisted and ephemeral sessions'
     'pick:Open the floating interactive session picker (Ctrl+S)'
+    'home:Show the animated homescreen'
     'new:Create a new persisted session and attach'
     'attach:Attach or switch to an existing session'
     'persist:Promote current session to persisted (or open floating modal)'
@@ -508,4 +519,51 @@ _tm() {
 
 if (( $+functions[compdef] )); then
   compdef _tm tm
+fi
+
+
+# ==============================================================================
+# Long-command toasts
+# ==============================================================================
+# When a command runs for at least $TMUX_CMD_NOTIFY_AFTER seconds (default 10),
+# every attached tmux client gets a toast when it finishes, except the one
+# already watching it. TMUX_CMD_NOTIFY=0 turns this off, and programs listed in
+# TMUX_CMD_NOTIFY_IGNORE (editors, pagers, ssh, monitors) never notify.
+
+if [[ -n ${TMUX-} && -n ${TMUX_PANE-} ]]; then
+  zmodload -F zsh/datetime p:EPOCHSECONDS 2>/dev/null
+
+  (( ${+TMUX_CMD_NOTIFY_IGNORE} )) || typeset -ga TMUX_CMD_NOTIFY_IGNORE=(
+    vi vim nvim nano emacs hx less more man bat ssh mosh tmux tm
+    top htop btop watch hwatch fzf lazygit tig yazi ranger
+  )
+
+  _tm_cmd_preexec() {
+    typeset -g _tm_cmd_line="$1" _tm_cmd_started="$EPOCHSECONDS"
+  }
+
+  _tm_cmd_precmd() {
+    local -i exit_code=$?
+    emulate -L zsh
+    [[ -n ${_tm_cmd_started-} ]] || return 0
+    local -i elapsed=$(( EPOCHSECONDS - _tm_cmd_started ))
+    local line="$_tm_cmd_line"
+    unset _tm_cmd_started _tm_cmd_line
+
+    (( ${TMUX_CMD_NOTIFY:-1} && elapsed >= ${TMUX_CMD_NOTIFY_AFTER:-10} )) || return 0
+
+    # Look past env assignments and prefix commands to find the program actually run.
+    local -a words=(${(z)line})
+    while (( $#words )) && [[ $words[1] == (*=*|sudo|time|nocorrect|noglob|command|builtin|exec|env) ]]; do
+      shift words
+    done
+    (( $#words )) || return 0
+    (( ${TMUX_CMD_NOTIFY_IGNORE[(Ie)${words[1]:t}]} )) && return 0
+
+    local ctl="${${_DOTFILES_INIT_SCRIPT:+${_DOTFILES_INIT_SCRIPT:h}}:-$HOME/dotfiles/custom}/modules/public/tmux/scripts/session-ctl.zsh"
+    zsh -f "$ctl" cmd-done "$TMUX_PANE" "$exit_code" "$elapsed" "$line" &>/dev/null &!
+  }
+
+  preexec_functions+=(_tm_cmd_preexec)
+  precmd_functions=(_tm_cmd_precmd "${precmd_functions[@]}")
 fi

@@ -215,7 +215,7 @@ bool tmux_load_all(const TmuxCfg *cfg, SessionList *sl) {
 
             if (f_name[0] &&
                 strcmp(f_kind, "internal") != 0 &&
-                strcmp(f_name, "__purgatory") != 0) {
+                strncmp(f_name, "__", 2) != 0) {
                 TmuxSession *s = session_list_push(sl);
                 snprintf(s->name, sizeof(s->name), "%s", f_name);
                 if (strcmp(f_kind, "primary") == 0)        s->kind = SESS_PRIMARY;
@@ -226,7 +226,7 @@ bool tmux_load_all(const TmuxCfg *cfg, SessionList *sl) {
                 s->created      = strtoll(f_created, NULL, 10);
                 s->activity     = strtoll(f_activity, NULL, 10);
                 s->detached_at  = strtoll(f_detached, NULL, 10);
-                s->expires_at   = strtoll(f_expires, NULL, 10);
+                s->expires_at   = (s->kind == SESS_PRIMARY) ? 0 : strtoll(f_expires, NULL, 10);
                 s->attached     = (int)strtol(f_attached, NULL, 10);
                 s->window_count = (int)strtol(f_wins, NULL, 10);
                 snprintf(s->path, sizeof(s->path), "%s", f_path);
@@ -573,6 +573,10 @@ static bool run_ctl(const TmuxCfg *cfg, const char *subcmd, const char *arg1, co
     return run_exec_capture(argv, out, NULL);
 }
 
+bool tmux_ctl(const TmuxCfg *cfg, const char *subcmd, const char *arg1, const char *arg2) {
+    return run_ctl(cfg, subcmd, arg1, arg2, NULL);
+}
+
 bool tmux_persist_session(const TmuxCfg *cfg, const char *current, const char *new_name) {
     if (!current || !current[0] || !new_name || !new_name[0]) return false;
 
@@ -857,7 +861,7 @@ bool tmux_open_picker_popup(const TmuxCfg *cfg) {
     argv[n++] = (char *)"-s";
     argv[n++] = (char *)"fg=terminal,bg=terminal";
     argv[n++] = (char *)"-T";
-    argv[n++] = (char *)"  Sessions ";
+    argv[n++] = (char *)"#[align=centre] SESSIONS ";
     argv[n++] = cmd.data;
     argv[n] = NULL;
 

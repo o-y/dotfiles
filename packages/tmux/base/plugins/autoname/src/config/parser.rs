@@ -1,7 +1,8 @@
 pub use crate::config::domain::{
-    AppConfig, AppearanceRule, DirectoriesConfig, DirectoryInfo, DividerStyle, FontStyle, PanesConfig,
-    ProcessDefault, ProcessInfo, ProcessesConfig, SessionConfig, SessionKindStyle, StyleConfig,
-    TabNamingRule,
+    AppConfig, AppearanceRule, BottombarConfig, BottombarMinimalActiveStyle,
+    BottombarMinimalConfig, BottombarMinimalInactiveStyle, DirectoriesConfig, DirectoryInfo,
+    DividerStyle, FontStyle, PanesConfig, ProcessDefault, ProcessInfo, ProcessesConfig,
+    SessionConfig, SessionKindStyle, StyleConfig, TabBarConfig, TabNamingRule, TabsConfig,
 };
 use serde::Deserialize;
 use std::fs;
@@ -107,6 +108,55 @@ struct DirectoryGroupSection {
     rules: Vec<DirectoryDetails>,
 }
 
+#[derive(Deserialize, Debug, Clone, Default)]
+struct BottombarMinimalActiveSection {
+    icon: Option<String>,
+    bg: Option<String>,
+    fg: Option<String>,
+    path_colour: Option<String>,
+    border_colour: Option<String>,
+    bold: Option<bool>,
+}
+
+#[derive(Deserialize, Debug, Clone, Default)]
+struct BottombarMinimalInactiveSection {
+    icon: Option<String>,
+    fg: Option<String>,
+    border_colour: Option<String>,
+}
+
+#[derive(Deserialize, Debug, Clone, Default)]
+struct BottombarMinimalSection {
+    #[serde(default)]
+    active: BottombarMinimalActiveSection,
+    #[serde(default)]
+    inactive: BottombarMinimalInactiveSection,
+}
+
+#[derive(Deserialize, Debug, Clone, Default)]
+struct BottombarSection {
+    #[serde(default)]
+    minimal: BottombarMinimalSection,
+}
+
+#[derive(Deserialize, Debug, Clone, Default)]
+struct TabBarSection {
+    max_inactive_width: Option<usize>,
+    compact_inactive_width: Option<usize>,
+    tight_inactive_width: Option<usize>,
+    overflow_bg: Option<String>,
+    overflow_fg: Option<String>,
+    overflow_accent: Option<String>,
+    left_icon: Option<String>,
+    right_icon: Option<String>,
+}
+
+#[derive(Deserialize, Debug, Clone, Default)]
+struct TabsSection {
+    #[serde(default)]
+    bar: TabBarSection,
+}
+
 #[derive(Deserialize, Debug, Default)]
 struct AutonameTomlConfig {
     #[serde(default)]
@@ -115,6 +165,10 @@ struct AutonameTomlConfig {
     panes: PanesSection,
     #[serde(default)]
     session: SessionSection,
+    #[serde(default)]
+    bottombar: BottombarSection,
+    #[serde(default)]
+    tabs: TabsSection,
     #[serde(default, alias = "processes")]
     process: ProcessGroupSection,
     #[serde(default, alias = "directories")]
@@ -190,6 +244,70 @@ impl From<SessionSection> for SessionConfig {
             persisted: s.persisted.into_style(def.persisted),
             ephemeral: s.ephemeral.into_style(def.ephemeral),
         }
+    }
+}
+
+impl From<BottombarMinimalActiveSection> for BottombarMinimalActiveStyle {
+    fn from(s: BottombarMinimalActiveSection) -> Self {
+        let def = Self::default();
+        Self {
+            icon: s.icon.unwrap_or(def.icon),
+            bg: s.bg.unwrap_or(def.bg),
+            fg: s.fg.unwrap_or(def.fg),
+            path_colour: s.path_colour.unwrap_or(def.path_colour),
+            border_colour: s.border_colour.unwrap_or(def.border_colour),
+            bold: s.bold.unwrap_or(def.bold),
+        }
+    }
+}
+
+impl From<BottombarMinimalInactiveSection> for BottombarMinimalInactiveStyle {
+    fn from(s: BottombarMinimalInactiveSection) -> Self {
+        let def = Self::default();
+        Self {
+            icon: s.icon.unwrap_or(def.icon),
+            fg: s.fg.unwrap_or(def.fg),
+            border_colour: s.border_colour.unwrap_or(def.border_colour),
+        }
+    }
+}
+
+impl From<BottombarSection> for BottombarConfig {
+    fn from(s: BottombarSection) -> Self {
+        Self {
+            minimal: BottombarMinimalConfig {
+                active: s.minimal.active.into(),
+                inactive: s.minimal.inactive.into(),
+            },
+        }
+    }
+}
+
+impl From<TabBarSection> for TabBarConfig {
+    fn from(s: TabBarSection) -> Self {
+        let def = Self::default();
+        Self {
+            max_inactive_width: s.max_inactive_width.unwrap_or(def.max_inactive_width).max(3),
+            compact_inactive_width: s
+                .compact_inactive_width
+                .unwrap_or(def.compact_inactive_width)
+                .max(3),
+            tight_inactive_width: s
+                .tight_inactive_width
+                .unwrap_or(def.tight_inactive_width)
+                .max(3),
+            overflow_bg: s.overflow_bg.unwrap_or(def.overflow_bg),
+            overflow_fg: s.overflow_fg.unwrap_or(def.overflow_fg),
+            overflow_accent: s.overflow_accent.unwrap_or(def.overflow_accent),
+            left_icon: s.left_icon.unwrap_or(def.left_icon),
+            right_icon: s.right_icon.unwrap_or(def.right_icon),
+        }
+    }
+}
+
+impl From<TabsSection> for TabsConfig {
+    fn from(s: TabsSection) -> Self {
+        Self { bar: s.bar.into() }
     }
 }
 
@@ -269,6 +387,8 @@ impl AutonameTomlConfig {
             style: self.style.into(),
             panes: self.panes.into(),
             session: self.session.into(),
+            bottombar: self.bottombar.into(),
+            tabs: self.tabs.into(),
         }
     }
 }

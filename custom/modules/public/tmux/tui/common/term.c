@@ -167,22 +167,42 @@ static void inbuf_consume(size_t n) {
     g_inlen -= n;
 }
 
-static int read_more(int timeout_ms) {
+static int read_more_ex(int timeout_ms, int extra_fd, bool *extra_ready) {
+    if (extra_ready) *extra_ready = false;
     if (g_inlen >= sizeof(g_inbuf) - 1) return 1;
-    struct pollfd pfd;
-    pfd.fd = (g_tty_fd >= 0) ? g_tty_fd : STDIN_FILENO;
-    pfd.events = POLLIN;
-    pfd.revents = 0;
 
-    int rc = poll(&pfd, 1, timeout_ms);
+    struct pollfd pfds[2];
+    nfds_t nfds = 1;
+    pfds[0].fd = (g_tty_fd >= 0) ? g_tty_fd : STDIN_FILENO;
+    pfds[0].events = POLLIN;
+    pfds[0].revents = 0;
+
+    if (extra_fd >= 0) {
+        pfds[1].fd = extra_fd;
+        pfds[1].events = POLLIN;
+        pfds[1].revents = 0;
+        nfds = 2;
+    }
+
+    int rc = poll(pfds, nfds, timeout_ms);
     if (rc < 0) return (errno == EINTR) ? 0 : -1;
     if (rc == 0) return 0;
-    if (pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) return -1;
 
-    ssize_t n = read(pfd.fd, g_inbuf + g_inlen, sizeof(g_inbuf) - 1 - g_inlen);
+    if (nfds == 2 && (pfds[1].revents & POLLIN)) {
+        if (extra_ready) *extra_ready = true;
+    }
+
+    if (pfds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) return -1;
+    if (!(pfds[0].revents & POLLIN)) return 0;
+
+    ssize_t n = read(pfds[0].fd, g_inbuf + g_inlen, sizeof(g_inbuf) - 1 - g_inlen);
     if (n <= 0) return (n == 0) ? -1 : 0;
     g_inlen += (size_t)n;
     return (int)n;
+}
+
+static int read_more(int timeout_ms) {
+    return read_more_ex(timeout_ms, -1, NULL);
 }
 
 bool term_parse_sgr_mouse(const char *seq, int *btn_code, int *mx, int *my, char *final_ch) {
@@ -205,6 +225,57 @@ bool term_parse_sgr_mouse(const char *seq, int *btn_code, int *mx, int *my, char
     return true;
 }
 
+static void set_event_raw(InputEvent *ev, const unsigned char *src, size_t len) {
+    if (len > sizeof(ev->raw)) len = sizeof(ev->raw);
+    memcpy(ev->raw, src, len);
+    ev->raw_len = (uint8_t)len;
+}
+
+static void format_tmux_mod_key(int mod, const char *base, char *dst, size_t dst_sz) {
+    if (!base || !base[0]) { dst[0] = '\0'; return; }
+    int bits = (mod > 1) ? (mod - 1) : 0;
+    snprintf(dst, dst_sz, "%s%s%s%s",
+             (bits & 4) ? "C-" : "",
+             (bits & 2) ? "M-" : "",
+             (bits & 1) ? "S-" : "",
+             base);
+}
+
+static const char *csi_tilde_key_name(int code, KeyKind *out_kind) {
+    switch (code) {
+        case 1:  if (out_kind) *out_kind = KEY_HOME;   return "Home";
+        case 3:  if (out_kind) *out_kind = KEY_DELETE; return "DC";
+        case 4:  if (out_kind) *out_kind = KEY_END;    return "End";
+        case 5:  if (out_kind) *out_kind = KEY_PGUP;   return "PPage";
+        case 6:  if (out_kind) *out_kind = KEY_PGDN;   return "NPage";
+        case 15: return "F5";
+        case 17: return "F6";
+        case 18: return "F7";
+        case 19: return "F8";
+        case 20: return "F9";
+        case 21: return "F10";
+        case 23: return "F11";
+        case 24: return "F12";
+        default: return NULL;
+    }
+}
+
+static const char *csi_letter_key_name(char fin, KeyKind *out_kind) {
+    switch (fin) {
+        case 'A': if (out_kind) *out_kind = KEY_UP;    return "Up";
+        case 'B': if (out_kind) *out_kind = KEY_DOWN;  return "Down";
+        case 'C': if (out_kind) *out_kind = KEY_RIGHT; return "Right";
+        case 'D': if (out_kind) *out_kind = KEY_LEFT;  return "Left";
+        case 'H': if (out_kind) *out_kind = KEY_HOME;  return "Home";
+        case 'F': if (out_kind) *out_kind = KEY_END;   return "End";
+        case 'P': return "F1";
+        case 'Q': return "F2";
+        case 'R': return "F3";
+        case 'S': return "F4";
+        default:  return NULL;
+    }
+}
+
 static bool decode_event(InputEvent *ev) {
     memset(ev, 0, sizeof(*ev));
     if (g_inlen == 0) return false;
@@ -218,9 +289,11 @@ static bool decode_event(InputEvent *ev) {
             read_more(18);
         }
         if (g_inlen == 1) {
+            set_event_raw(ev, g_inbuf, 1);
             inbuf_consume(1);
             ev->type = EV_KEY;
             ev->key = KEY_ESC;
+            snprintf(ev->tmux_key, sizeof(ev->tmux_key), "Escape");
             return true;
         }
         /* Skip stray OSC responses if any arrived late */
@@ -237,20 +310,18 @@ static bool decode_event(InputEvent *ev) {
             if (read_more(10) <= 0) { inbuf_consume(g_inlen); return false; }
             return decode_event(ev);
         }
-        /* SS3 sequences (\eOA .. \eOF) */
+        /* SS3 sequences (\eOA .. \eOS) */
         if (g_inbuf[1] == 'O' && g_inlen >= 3) {
             unsigned char k = g_inbuf[2];
+            set_event_raw(ev, g_inbuf, 3);
             inbuf_consume(3);
             ev->type = EV_KEY;
-            switch (k) {
-                case 'A': ev->key = KEY_UP;    return true;
-                case 'B': ev->key = KEY_DOWN;  return true;
-                case 'C': ev->key = KEY_RIGHT; return true;
-                case 'D': ev->key = KEY_LEFT;  return true;
-                case 'H': ev->key = KEY_HOME;  return true;
-                case 'F': ev->key = KEY_END;   return true;
-                default:  ev->key = KEY_NONE;  return false;
-            }
+            KeyKind kk = KEY_OTHER;
+            const char *name = csi_letter_key_name((char)k, &kk);
+            if (!name) return false;
+            ev->key = kk;
+            snprintf(ev->tmux_key, sizeof(ev->tmux_key), "%s", name);
+            return true;
         }
         /* CSI sequences (\e[...) */
         if (g_inbuf[1] == '[') {
@@ -274,6 +345,7 @@ static bool decode_event(InputEvent *ev) {
             if (blen >= sizeof(body)) blen = sizeof(body) - 1;
             memcpy(body, g_inbuf + 2, blen);
             body[blen] = '\0';
+            set_event_raw(ev, g_inbuf, end + 1);
             inbuf_consume(end + 1);
 
             /* SGR mouse: \e[<btn;x;yM or m */
@@ -316,33 +388,93 @@ static bool decode_event(InputEvent *ev) {
             }
 
             ev->type = EV_KEY;
-            if (strcmp(body, "A") == 0)      { ev->key = KEY_UP; return true; }
-            if (strcmp(body, "B") == 0)      { ev->key = KEY_DOWN; return true; }
-            if (strcmp(body, "C") == 0)      { ev->key = KEY_RIGHT; return true; }
-            if (strcmp(body, "D") == 0)      { ev->key = KEY_LEFT; return true; }
-            if (strcmp(body, "H") == 0 || strcmp(body, "1~") == 0) { ev->key = KEY_HOME; return true; }
-            if (strcmp(body, "F") == 0 || strcmp(body, "4~") == 0) { ev->key = KEY_END; return true; }
-            if (strcmp(body, "Z") == 0)      { ev->key = KEY_BACKTAB; return true; }
-            if (strcmp(body, "3~") == 0)     { ev->key = KEY_DELETE; return true; }
-            if (strcmp(body, "5~") == 0)     { ev->key = KEY_PGUP; return true; }
-            if (strcmp(body, "6~") == 0)     { ev->key = KEY_PGDN; return true; }
-            return false;
+            if (strcmp(body, "Z") == 0) {
+                ev->key = KEY_BACKTAB;
+                snprintf(ev->tmux_key, sizeof(ev->tmux_key), "BTab");
+                return true;
+            }
+            /* Unmodified single-letter CSI (A/B/C/D/H/F/P/Q/R/S) */
+            if (blen == 1) {
+                KeyKind kk = KEY_OTHER;
+                const char *name = csi_letter_key_name(body[0], &kk);
+                if (name) {
+                    ev->key = kk;
+                    snprintf(ev->tmux_key, sizeof(ev->tmux_key), "%s", name);
+                    return true;
+                }
+            }
+            /* Modified CSI letter: \e[1;<mod><fin> (e.g. 1;5D = C-Left, 1;5C = C-Right) */
+            int p1 = 0, p2 = 0;
+            char fin = 0;
+            if (sscanf(body, "%d;%d%c", &p1, &p2, &fin) == 3 && body[blen - 1] == fin) {
+                if (fin == '~') {
+                    const char *base = csi_tilde_key_name(p1, NULL);
+                    if (base) {
+                        ev->key = KEY_OTHER;
+                        format_tmux_mod_key(p2, base, ev->tmux_key, sizeof(ev->tmux_key));
+                        return true;
+                    }
+                } else {
+                    const char *base = csi_letter_key_name(fin, NULL);
+                    if (base) {
+                        ev->key = KEY_OTHER;
+                        format_tmux_mod_key(p2, base, ev->tmux_key, sizeof(ev->tmux_key));
+                        return true;
+                    }
+                }
+            }
+            /* Unmodified tilde CSI: \e[<code>~ (e.g. 3~ = DC, 5~ = PPage, 24~ = F12) */
+            if (sscanf(body, "%d%c", &p1, &fin) == 2 && fin == '~' && body[blen - 1] == '~') {
+                KeyKind kk = KEY_OTHER;
+                const char *base = csi_tilde_key_name(p1, &kk);
+                if (base) {
+                    ev->key = kk;
+                    snprintf(ev->tmux_key, sizeof(ev->tmux_key), "%s", base);
+                    return true;
+                }
+            }
+            /* Unknown CSI: still preserve raw bytes as KEY_OTHER for transparent forwarding */
+            ev->key = KEY_OTHER;
+            return true;
         }
 
-        /* Alt+key or unrecognized escape pair -> consume and ignore */
+        /* Alt+key (\e<byte>) -> preserve as KEY_OTHER with M-<key> and exact raw bytes */
+        unsigned char alt = g_inbuf[1];
+        set_event_raw(ev, g_inbuf, 2);
         inbuf_consume(2);
-        return false;
+        ev->type = EV_KEY;
+        ev->key = KEY_OTHER;
+        if (alt == 0x7f || alt == 0x08) {
+            snprintf(ev->tmux_key, sizeof(ev->tmux_key), "M-BSpace");
+        } else if (alt >= 0x20 && alt < 0x7f) {
+            snprintf(ev->tmux_key, sizeof(ev->tmux_key), "M-%c", (char)alt);
+        }
+        return true;
     }
 
+    set_event_raw(ev, g_inbuf, 1);
     inbuf_consume(1);
     ev->type = EV_KEY;
 
-    if (c == '\r' || c == '\n') { ev->key = KEY_ENTER; return true; }
-    if (c == '\t')              { ev->key = KEY_TAB; return true; }
-    if (c == 0x7f || c == 0x08) { ev->key = KEY_BACKSPACE; return true; }
+    if (c == '\r' || c == '\n') {
+        ev->key = KEY_ENTER;
+        snprintf(ev->tmux_key, sizeof(ev->tmux_key), "Enter");
+        return true;
+    }
+    if (c == '\t') {
+        ev->key = KEY_TAB;
+        snprintf(ev->tmux_key, sizeof(ev->tmux_key), "Tab");
+        return true;
+    }
+    if (c == 0x7f || c == 0x08) {
+        ev->key = KEY_BACKSPACE;
+        snprintf(ev->tmux_key, sizeof(ev->tmux_key), "BSpace");
+        return true;
+    }
     if (c >= 1 && c <= 26) {
         ev->key = KEY_CTRL;
         ev->ch = (char)('a' + (c - 1));
+        snprintf(ev->tmux_key, sizeof(ev->tmux_key), "C-%c", ev->ch);
         return true;
     }
     if (c >= 0x20 && c < 0x7f) {
@@ -350,6 +482,8 @@ static bool decode_event(InputEvent *ev) {
         ev->ch = (char)c;
         ev->utf8[0] = (char)c;
         ev->utf8[1] = '\0';
+        ev->tmux_key[0] = (char)c;
+        ev->tmux_key[1] = '\0';
         return true;
     }
 
@@ -362,6 +496,10 @@ static bool decode_event(InputEvent *ev) {
             ev->utf8[0] = (char)c;
             memcpy(ev->utf8 + 1, g_inbuf, need);
             ev->utf8[1 + need] = '\0';
+            ev->raw[0] = c;
+            memcpy(ev->raw + 1, g_inbuf, need);
+            ev->raw_len = (uint8_t)(1 + need);
+            snprintf(ev->tmux_key, sizeof(ev->tmux_key), "%s", ev->utf8);
             inbuf_consume(need);
             return true;
         }
@@ -369,7 +507,9 @@ static bool decode_event(InputEvent *ev) {
     return false;
 }
 
-bool term_poll_event(int timeout_ms, InputEvent *ev) {
+bool term_poll_event_ex(int timeout_ms, InputEvent *ev, int extra_fd, bool *extra_ready) {
+    if (extra_ready) *extra_ready = false;
+
     if (g_resized) {
         g_resized = 0;
         memset(ev, 0, sizeof(*ev));
@@ -381,7 +521,7 @@ bool term_poll_event(int timeout_ms, InputEvent *ev) {
         if (decode_event(ev)) return true;
     }
 
-    int rc = read_more(timeout_ms);
+    int rc = read_more_ex(timeout_ms, extra_fd, extra_ready);
     if (g_resized) {
         g_resized = 0;
         memset(ev, 0, sizeof(*ev));
@@ -404,6 +544,10 @@ bool term_poll_event(int timeout_ms, InputEvent *ev) {
     memset(ev, 0, sizeof(*ev));
     ev->type = EV_NONE;
     return false;
+}
+
+bool term_poll_event(int timeout_ms, InputEvent *ev) {
+    return term_poll_event_ex(timeout_ms, ev, -1, NULL);
 }
 
 /* --- UTF-8 & ANSI width helpers --- */

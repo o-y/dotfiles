@@ -1,0 +1,3 @@
+# Closing Ghostty only detaches the tmux client; sessions stay alive server-side.
+# Stowed into ~/.config/ghostty/overrides and toggled by `dotfiles startup tmux`.
+confirm-close-surface = false

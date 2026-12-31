@@ -30,7 +30,8 @@ typedef enum {
     KEY_END,
     KEY_PGUP,
     KEY_PGDN,
-    KEY_CTRL
+    KEY_CTRL,
+    KEY_OTHER
 } KeyKind;
 
 typedef enum {
@@ -54,6 +55,9 @@ typedef struct {
     KeyKind     key;
     char        ch;           /* ASCII char for KEY_CHAR or 'a'-'z' for KEY_CTRL */
     char        utf8[8];      /* UTF-8 bytes for KEY_CHAR */
+    char        tmux_key[24]; /* Canonical tmux key name (e.g. "C-t", "C-Left", "F12", "M-b") */
+    uint8_t     raw[16];      /* Exact original terminal bytes for transparent forwarding */
+    uint8_t     raw_len;
     int         mx;           /* 1-based column */
     int         my;           /* 1-based row */
     MouseButton button;
@@ -71,6 +75,10 @@ int      term_tty_fd(void);
 
 /* Polls for next input event up to timeout_ms (-1 = block). Returns true if event filled. */
 bool     term_poll_event(int timeout_ms, InputEvent *ev);
+
+/* Polls for input OR readability on an auxiliary fd (e.g. IPC socket).
+ * Sets *extra_ready = true when extra_fd is readable. Returns true if an InputEvent was filled. */
+bool     term_poll_event_ex(int timeout_ms, InputEvent *ev, int extra_fd, bool *extra_ready);
 
 /* Pure parsers exposed for unit testing */
 bool     term_parse_sgr_mouse(const char *seq, int *btn_code, int *mx, int *my, char *final_ch);

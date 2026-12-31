@@ -1,5 +1,6 @@
 pub mod cache;
 pub mod extension;
+pub mod minimal;
 pub mod output;
 pub mod retriever;
 

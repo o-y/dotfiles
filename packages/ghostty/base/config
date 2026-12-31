@@ -18,6 +18,11 @@ config-file = ?platform-config
 config-file = ?tode/keybinds.ghostty
 
 ###
+### APPLICATION OVERRIDES
+###
+config-file = ?overrides/tmux-close.ghostty
+
+###
 ### LINK DETECTION
 ###
 link-url = true

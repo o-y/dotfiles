@@ -16,6 +16,7 @@ dotfiles() {
   local flag_watcher="${WATCHER_ENABLED_FLAG:-$HOME/.zsh_watcher_enabled}"
   local flag_tmux="$HOME/.execute-tmux-on-init"
   local flag_tmux_exit="$HOME/.kill-session-on-tmux-exit"
+  local flag_homescreen="${TMUX_HOMESCREEN_FLAG:-$HOME/.tmux-homescreen}"
   local flag_silence_crypt="$HOME/.silence-git-crypt-warnings"
 
   local log_error="${ZSH_COMPILER_ERROR_LOG:-$HOME/.zsh_loader_error.log}"
@@ -52,7 +53,7 @@ dotfiles() {
     print -r -- "  errors [--all|--clear]              inspect current session/latest error or recent history"
     print -r -- "  compiler <subcommand>               manage loader compiler (rebuild, quarantine, eager, clean, quarantined)"
     print -r -- "  watcher <subcommand>                manage pure-zsh cache watcher (enable, disable, status, restart, logs)"
-    print -r -- "  startup <feature> [enable|disable]  toggle startup features (tmux, tmux-exit, git-crypt-warnings)"
+    print -r -- "  startup <feature> [enable|disable]  toggle startup features (tmux, tmux-exit, homescreen, git-crypt-warnings)"
     print -r -- "  bench [--runs N]                    benchmark zsh startup latency"
     print -r -- "  profile                             profile zsh startup with zprof"
     print -r -- "  edit [module]                       open dotfiles or a specific module in \$EDITOR"
@@ -87,6 +88,25 @@ dotfiles() {
         return 1
         ;;
     esac
+  }
+
+  _df_sync_ghostty_tmux_close() {
+    local ghostty_cfg_dir="${XDG_CONFIG_HOME:-$HOME/.config}/ghostty"
+    local src="$repo_dir/packages/ghostty/overrides/tmux-close.ghostty"
+    [[ -d "$ghostty_cfg_dir" && -f "$src" ]] || return 0
+    local target_dir="$ghostty_cfg_dir/overrides"
+    local link="$target_dir/tmux-close.ghostty"
+    if [[ -e "$flag_tmux" ]]; then
+      mkdir -p "$target_dir" 2>/dev/null || return 0
+      if (( $+commands[stow] )); then
+        stow --restow overrides --dir="$repo_dir/packages/ghostty" --target="$target_dir" 2>/dev/null || \
+          ln -sfn "$src" "$link"
+      else
+        ln -sfn "$src" "$link"
+      fi
+    else
+      rm -f "$link"
+    fi
   }
 
   _df_rebuild() {
@@ -248,6 +268,7 @@ dotfiles() {
         print -r -- "  startup:"
         print -r -- "    tmux        : $(_df_flag_state "$flag_tmux")"
         print -r -- "    tmux-exit   : $(_df_flag_state "$flag_tmux_exit")"
+        print -r -- "    homescreen  : $(_df_flag_state "$flag_homescreen")"
         print -r -- "    git-crypt   : $(_df_flag_state "$flag_silence_crypt" 1) (warnings)"
 
         if [[ -e "$repo_dir/.git" ]] && (( $+commands[git] )); then
@@ -395,10 +416,17 @@ dotfiles() {
         (( $# )) && shift
         case "$feature" in
           tmux)
-            _df_toggle_flag "startup tmux" "$flag_tmux" "${1:-status}"
+            local action="${1:-status}"
+            _df_toggle_flag "startup tmux" "$flag_tmux" "$action" || return 1
+            if [[ "$action" == (enable|on|disable|off) ]]; then
+              _df_sync_ghostty_tmux_close
+            fi
             ;;
           tmux-exit)
             _df_toggle_flag "startup tmux-exit" "$flag_tmux_exit" "${1:-status}"
+            ;;
+          homescreen)
+            _df_toggle_flag "startup homescreen" "$flag_homescreen" "${1:-status}"
             ;;
           git-crypt-warnings)
             _df_toggle_flag "startup git-crypt-warnings" "$flag_silence_crypt" "${1:-status}" 1
@@ -407,10 +435,11 @@ dotfiles() {
             print -r -- "[dotfiles] startup:"
             print -r -- "  tmux               : $(_df_flag_state "$flag_tmux")"
             print -r -- "  tmux-exit          : $(_df_flag_state "$flag_tmux_exit")"
+            print -r -- "  homescreen         : $(_df_flag_state "$flag_homescreen")"
             print -r -- "  git-crypt-warnings : $(_df_flag_state "$flag_silence_crypt" 1)"
             ;;
           *)
-            print -u2 -r -- "[dotfiles] usage: dotfiles startup <tmux|tmux-exit|git-crypt-warnings> [enable|disable|status]"
+            print -u2 -r -- "[dotfiles] usage: dotfiles startup <tmux|tmux-exit|homescreen|git-crypt-warnings> [enable|disable|status]"
             return 1
             ;;
         esac
@@ -455,7 +484,7 @@ dotfiles() {
     esac
   } always {
     unfunction _df_sleep_50ms _df_usage _df_flag_state _df_toggle_flag \
-               _df_rebuild _df_watcher_alive _df_watcher_pid _df_watcher_state \
+               _df_sync_ghostty_tmux_close _df_rebuild _df_watcher_alive _df_watcher_pid _df_watcher_state \
                _df_watcher_stop_proc _df_watcher_enable _df_watcher_disable 2>/dev/null
   }
 }
@@ -507,6 +536,7 @@ _dotfiles() {
   startup_features=(
     'tmux:Auto-attach tmux on shell startup'
     'tmux-exit:Close terminal when tmux exits'
+    'homescreen:Show the animated homescreen after closing the last pane'
     'git-crypt-warnings:Show git-crypt warnings on startup'
     'status:Show all startup feature states'
   )

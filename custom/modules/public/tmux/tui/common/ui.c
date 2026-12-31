@@ -105,11 +105,11 @@ int ui_draw_action(Screen *sc, const Theme *t, HitList *hl, int x, int y,
     bool has_pill = true;
 
     if (pressed) {
-        bg = (style == BTN_DANGER) ? t->ansi[1] : t->ansi[4];
+        bg = (style == BTN_DANGER) ? t->ansi[1] : (style == BTN_WARN ? t->ansi[3] : t->ansi[4]);
         fg = theme_contrast_fg(t, bg);
         key_fg = fg;
-        bg_ansi = (style == BTN_DANGER) ? 41 : 44;
-        cap_ansi = (style == BTN_DANGER) ? 31 : 34;
+        bg_ansi = (style == BTN_DANGER) ? 41 : (style == BTN_WARN ? 43 : 44);
+        cap_ansi = (style == BTN_DANGER) ? 31 : (style == BTN_WARN ? 33 : 34);
         fg_ansi = 30; key_ansi = 30;
         attrs = ATTR_BOLD;
     } else if (style == BTN_ACCENT) {
@@ -119,6 +119,19 @@ int ui_draw_action(Screen *sc, const Theme *t, HitList *hl, int x, int y,
         bg_ansi = 44; cap_ansi = 34;
         fg_ansi = 30; key_ansi = 30;
         attrs = ATTR_BOLD;
+    } else if (style == BTN_WARN) {
+        if (hovered) {
+            bg = t->ansi[3];
+            fg = theme_contrast_fg(t, bg);
+            key_fg = fg;
+            bg_ansi = 43; cap_ansi = 33; fg_ansi = 30; key_ansi = 30;
+            attrs = ATTR_BOLD;
+        } else {
+            bg = theme_mix(t->bg, t->ansi[3], t->is_dark ? 0.16 : 0.14);
+            fg = t->ansi[3];
+            key_fg = t->ansi[3];
+            bg_ansi = 40; cap_ansi = 33; fg_ansi = 33; key_ansi = 33;
+        }
     } else if (style == BTN_DANGER) {
         if (hovered) {
             bg = t->ansi[1];
