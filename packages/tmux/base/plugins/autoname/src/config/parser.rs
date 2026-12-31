@@ -1,6 +1,7 @@
 pub use crate::config::domain::{
     AppConfig, AppearanceRule, DirectoriesConfig, DirectoryInfo, DividerStyle, FontStyle, PanesConfig,
-    ProcessDefault, ProcessInfo, ProcessesConfig, StyleConfig, TabNamingRule,
+    ProcessDefault, ProcessInfo, ProcessesConfig, SessionConfig, SessionKindStyle, StyleConfig,
+    TabNamingRule,
 };
 use serde::Deserialize;
 use std::fs;
@@ -37,6 +38,24 @@ struct PanesSection {
     enabled: Option<bool>,
     icon: Option<String>,
     colour: Option<String>,
+}
+
+#[derive(Deserialize, Debug, Clone, Default)]
+struct SessionKindSection {
+    icon: Option<String>,
+    bg: Option<String>,
+    fg: Option<String>,
+    bold: Option<bool>,
+}
+
+#[derive(Deserialize, Debug, Clone, Default)]
+struct SessionSection {
+    #[serde(default)]
+    primary: SessionKindSection,
+    #[serde(default)]
+    persisted: SessionKindSection,
+    #[serde(default)]
+    ephemeral: SessionKindSection,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -94,6 +113,8 @@ struct AutonameTomlConfig {
     style: StyleSection,
     #[serde(default)]
     panes: PanesSection,
+    #[serde(default)]
+    session: SessionSection,
     #[serde(default, alias = "processes")]
     process: ProcessGroupSection,
     #[serde(default, alias = "directories")]
@@ -146,6 +167,28 @@ impl From<PanesSection> for PanesConfig {
             enabled: s.enabled.unwrap_or(def.enabled),
             icon: s.icon.unwrap_or(def.icon),
             colour: s.colour.unwrap_or(def.colour),
+        }
+    }
+}
+
+impl SessionKindSection {
+    fn into_style(self, fallback: SessionKindStyle) -> SessionKindStyle {
+        SessionKindStyle {
+            icon: self.icon.unwrap_or(fallback.icon),
+            bg: self.bg.unwrap_or(fallback.bg),
+            fg: self.fg.unwrap_or(fallback.fg),
+            bold: self.bold.unwrap_or(fallback.bold),
+        }
+    }
+}
+
+impl From<SessionSection> for SessionConfig {
+    fn from(s: SessionSection) -> Self {
+        let def = Self::default();
+        Self {
+            primary: s.primary.into_style(def.primary),
+            persisted: s.persisted.into_style(def.persisted),
+            ephemeral: s.ephemeral.into_style(def.ephemeral),
         }
     }
 }
@@ -225,6 +268,7 @@ impl AutonameTomlConfig {
             },
             style: self.style.into(),
             panes: self.panes.into(),
+            session: self.session.into(),
         }
     }
 }
@@ -253,6 +297,11 @@ impl AppConfig {
             .map_err(|e| format!("Failed to read config file {:?}: {}", config_path, e))?;
 
         Self::parse_from_str(&config_content)
+    }
+
+    /// Loads `~/.tmux/autoname.toml` if present, otherwise returns built-in defaults.
+    pub fn load_or_default() -> Self {
+        Self::load().unwrap_or_default()
     }
 
     /// Parses configuration from a TOML string.

@@ -50,22 +50,20 @@ fi
 
 ###########################################
 ###########################################
-### CTRL-S - Tmux session manager
+### CTRL-S - Tmux session picker (outside-tmux ZLE fallback)
+### Inside tmux, Ctrl+S is bound globally in ~/.tmux.conf.
 ###########################################
 ###########################################
-if (( $+commands[sesh] && $+commands[fzf-tmux] )); then
+if (( $+commands[tmux] )); then
   function tmux-session-manager {
-    local selected_session=$(sesh list --tmux --hide-attached --icons | fzf-tmux -p 100%,60% \
-        --no-sort --ansi \
-        --prompt=' ' --border="rounded" --border-label="<  >" --color="label:#caaafe" \
-        --bind 'tab:down,btab:up' \
-        --bind 'ctrl-s:change-prompt(  )+reload(sesh list --icons)' \
-        --bind 'ctrl-d:execute(tmux kill-session -t {2..})+reload(sesh list --icons)' \
-        --preview-window 'right:55%' \
-        --preview 'sesh preview {}')
-
-    if [[ -n "$selected_session" ]]; then
-      sesh connect "$selected_session"
+    local custom_dir="${${_DOTFILES_INIT_SCRIPT:+${_DOTFILES_INIT_SCRIPT:h}}:-$HOME/dotfiles/custom}"
+    local ctl="${custom_dir}/modules/public/tmux/scripts/session-ctl.zsh"
+    if [[ -r "$ctl" ]]; then
+      if [[ -n "${TMUX-}" ]]; then
+        zsh -f "$ctl" pick-popup < "$TTY" > "$TTY"
+      else
+        zsh -f "$ctl" pick < "$TTY" > "$TTY"
+      fi
     fi
     zle redisplay
   }

@@ -117,5 +117,11 @@ keybind = ctrl+shift+o=text:
 ##
 ## Create a new floating pane
 ##
-# Reciever: tmux - ctrl+shift+n -> sends  (E014)
+# Reciever: tmux - ctrl+shift+n -> sends  (E014)
 keybind = ctrl+shift+n=text:
+
+##
+## Reopen most recently closed ephemeral tmux session
+##
+# Reciever: tmux - ctrl+shift+t -> sends  (E015)
+keybind = ctrl+shift+t=text:

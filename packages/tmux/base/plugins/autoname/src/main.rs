@@ -4,6 +4,7 @@ pub mod appearance;
 pub mod bottombar;
 pub mod config;
 pub mod constants;
+pub mod session;
 pub mod tabs;
 pub mod vcs;
 
@@ -13,6 +14,10 @@ pub enum RetrieveTarget {
     BottombarFormatted,
     #[value(name = "bottombar_pill")]
     BottombarPill,
+    #[value(name = "session_formatted")]
+    SessionFormatted,
+    #[value(name = "session_pill")]
+    SessionPill,
     #[value(name = "tab_icon")]
     TabIcon,
     #[value(name = "tab_name")]
@@ -48,8 +53,36 @@ pub struct Args {
     )]
     pub process_name: String,
 
-    #[arg(short = 'd', long, help = "The current working directory of the pane")]
+    #[arg(
+        short = 'd',
+        long,
+        default_value = "",
+        help = "The current working directory of the pane"
+    )]
     pub working_directory: String,
+
+    #[arg(
+        short = 's',
+        long,
+        default_value = "",
+        help = "Current tmux session name (#{session_name})"
+    )]
+    pub session_name: String,
+
+    #[arg(
+        short = 'k',
+        long,
+        default_value = "",
+        help = "Session persistence kind (primary | persisted | ephemeral)"
+    )]
+    pub session_kind: String,
+
+    #[arg(
+        long,
+        default_value = "",
+        help = "Optional leading session prefix (e.g. suspended icon)"
+    )]
+    pub session_prefix: String,
 
     #[arg(
         short = 'c',
@@ -95,6 +128,19 @@ fn main() {
     let args = Args::parse();
 
     match args.retrieve {
+        RetrieveTarget::SessionFormatted | RetrieveTarget::SessionPill => {
+            let app_config = config::parser::AppConfig::load_or_default();
+            println!(
+                "{}",
+                session::render(
+                    args.retrieve,
+                    &args.session_name,
+                    &args.session_kind,
+                    &args.session_prefix,
+                    &app_config
+                )
+            );
+        }
         RetrieveTarget::VcsIcon
         | RetrieveTarget::VcsBranch
         | RetrieveTarget::VcsColour

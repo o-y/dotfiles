@@ -136,3 +136,6 @@ node_modules/
 
 # Compiled zsh bytecode caches
 *.zwc
+
+# Native helper build artifacts
+.build/

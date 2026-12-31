@@ -587,4 +587,6 @@ _dotfiles() {
   esac
 }
 
-(( $+functions[compdef] )) && compdef _dotfiles dotfiles
+if (( $+functions[compdef] )); then
+  compdef _dotfiles dotfiles
+fi

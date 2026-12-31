@@ -58,6 +58,25 @@ File Structure:
 - custom/postinstall/ secondary bootstrap modules (rust, py, go deps)
 
 --
+Startup Optimisations
+--
+
+Approach:
+  - keep startup to the minimum needed to draw the prompt and defer everything else until after zle is ready.
+  - pure zsh and device-agnostic across macOS and linux, with no external daemons or platform-specific tooling.
+
+Compilation & Caching:
+  - the static loader is split into a synchronous bundle (env, path, prompt) and a deferred bundle (modules, aliases, tool integrations).
+  - history loading, plugins, completions, and deferred modules load after the prompt appears, without blocking early input.
+  - modules are isolated and validated on build, keeping the previous working cache on failure (with optional quarantining of broken modules).
+  - system rc scripts and repeated tool init/completion evals are skipped in favour of cached output that invalidates when the underlying binary changes.
+
+Watcher & Tmux:
+  - a background watcher monitors source files and rebuilds the cache on change, allowing eager mode to verify freshness without scanning the module tree on startup (falling back to a direct check if stopped, and restarting after a reboot).
+  - when tmux auto-attach is enabled, the shell enters tmux before loading the full environment so startup work is not paid twice.
+  - the 'dotfiles' command manages status, reloading, syncing, error inspection, the watcher, compiler flags, and startup toggles.
+
+--
 Dependencies
 --
 

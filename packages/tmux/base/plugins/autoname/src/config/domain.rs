@@ -260,11 +260,52 @@ pub struct DirectoriesConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionKindStyle {
+    pub icon: String,
+    pub bg: String,
+    pub fg: String,
+    pub bold: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionConfig {
+    pub primary: SessionKindStyle,
+    pub persisted: SessionKindStyle,
+    pub ephemeral: SessionKindStyle,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            primary: SessionKindStyle {
+                icon: icons::SESSION_PRIMARY.to_string(),
+                bg: colours::BLUE.to_string(),
+                fg: colours::DARK_TEXT.to_string(),
+                bold: true,
+            },
+            persisted: SessionKindStyle {
+                icon: icons::SESSION_PERSISTED.to_string(),
+                bg: colours::BLUE.to_string(),
+                fg: colours::DARK_TEXT.to_string(),
+                bold: true,
+            },
+            ephemeral: SessionKindStyle {
+                icon: icons::SESSION_EPHEMERAL.to_string(),
+                bg: colours::SURFACE.to_string(),
+                fg: colours::DIVIDER_GREY.to_string(),
+                bold: false,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
     pub process: ProcessesConfig,
     pub directory: DirectoriesConfig,
     pub style: StyleConfig,
     pub panes: PanesConfig,
+    pub session: SessionConfig,
 }
 
 impl Default for AppConfig {
@@ -307,6 +348,7 @@ impl Default for AppConfig {
             },
             style: StyleConfig::default(),
             panes: PanesConfig::default(),
+            session: SessionConfig::default(),
         }
     }
 }

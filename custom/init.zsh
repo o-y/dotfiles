@@ -2,45 +2,42 @@
 # Fast-Path Tmux Auto-Attach
 # ==============================================================================
 
-# Enter tmux before loading the full shell when enabled and running in an
-# interactive TTY outside tmux / IDE / dumb terminals (skipped for `zsh -c`).
-if [[ -o interactive && -z "${TMUX-}" && -z "${ZSH_EXECUTION_STRING-}" \
-      && -t 0 && -t 1 && "${TERM-}" != "dumb" \
-      && "${TERM_PROGRAM-}" != "vscode" \
-      && "${TERMINAL_EMULATOR-}" != "JetBrains-JediTerm" \
-      && -e "$HOME/.execute-tmux-on-init" ]]; then
+# Extensible exclusion registry: any matching env var, terminal program,
+# emulator, or macOS bundle ID skips auto-tmux (embedded IDEs, remote SSH,
+# non-interactive / dumb terminals). Zero-fork fast path when skipped.
+typeset -ga TMUX_AUTO_EXCLUDE_VARS=(
+  TMUX ZSH_EXECUTION_STRING SSH_CONNECTION SSH_TTY
+  ANTIGRAVITY_AGENT ANTIGRAVITY_VSCODE_HOST
+  VSCODE_PID VSCODE_IPC_HOOK CURSOR_TRACE_ID ZED_TERM
+  INSIDE_EMACS VIM NVIM
+)
+typeset -ga TMUX_AUTO_EXCLUDE_TERM_PROGRAMS=(vscode cursor zed)
+typeset -ga TMUX_AUTO_EXCLUDE_EMULATORS=(JetBrains-JediTerm)
+
+_zsh_should_auto_tmux() {
+  [[ -o interactive && -t 0 && -t 1 && "${TERM-}" != "dumb" ]] || return 1
+  [[ -e "$HOME/.execute-tmux-on-init" ]] || return 1
+
+  local v
+  for v in "${TMUX_AUTO_EXCLUDE_VARS[@]}"; do
+    [[ -n "${(P)v-}" ]] && return 1
+  done
+  (( ${TMUX_AUTO_EXCLUDE_TERM_PROGRAMS[(Ie)${TERM_PROGRAM-}]} )) && return 1
+  (( ${TMUX_AUTO_EXCLUDE_EMULATORS[(Ie)${TERMINAL_EMULATOR-}]} )) && return 1
+  case "${__CFBundleIdentifier-}" in
+    com.google.antigravity-ide|com.microsoft.VSCode|com.jetbrains.*) return 1 ;;
+  esac
+  return 0
+}
+
+if _zsh_should_auto_tmux; then
   () {
-    emulate -L zsh
-    local tmux_bin="" candidate
-    for candidate in /opt/homebrew/bin/tmux /usr/local/bin/tmux "$HOME/.local/bin/tmux"; do
-      if [[ -x "$candidate" && ! -d "$candidate" ]]; then
-        tmux_bin="$candidate"
-        break
-      fi
-    done
-    if [[ -z "$tmux_bin" ]] && (( $+commands[tmux] )); then
-      tmux_bin="$commands[tmux]"
-    fi
-    [[ -n "$tmux_bin" ]] || return 0
-
-    # Ensure tmux server inherits Homebrew/user tool bins and EDITOR so TPM
-    # plugins and run-shell helpers work even on a fresh login server launch.
-    local -a extra_bins=()
-    (( ${path[(Ie)${tmux_bin:h}]} )) || extra_bins+=("${tmux_bin:h}")
-    [[ -d /opt/homebrew/bin ]] && extra_bins+=(/opt/homebrew/bin /opt/homebrew/sbin)
-    [[ -d "$HOME/.cargo/bin" ]] && extra_bins+=("$HOME/.cargo/bin")
-    typeset -gU path
-    (( ${#extra_bins} )) && path=("${extra_bins[@]}" "${path[@]}")
-    export EDITOR="${EDITOR:-nvim}"
-
-    local -a v=(A E I O U)
-    local -a c=(B C D F G H J K L M N P Q R S T V W X Y Z)
-    local name="${c[$(( RANDOM % 21 + 1 ))]}${v[$(( RANDOM % 5 + 1 ))]}${c[$(( RANDOM % 21 + 1 ))]}${v[$(( RANDOM % 5 + 1 ))]}"
-
+    local ctl="${${${(%):-%x}:A}:h}/modules/public/tmux/scripts/session-ctl.zsh"
+    [[ -r "$ctl" ]] || return 0
     if [[ -e "$HOME/.kill-session-on-tmux-exit" ]]; then
-      exec "$tmux_bin" new-session -s "$name"
+      source "$ctl" launch --exec
     else
-      "$tmux_bin" new-session -s "$name"
+      source "$ctl" launch
     fi
   }
 fi

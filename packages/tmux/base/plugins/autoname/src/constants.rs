@@ -20,6 +20,12 @@ pub mod icons {
     pub const JOB: &str = "󰏤";
     /// Build / compile toolchain icon used for active blaze / cargo builds.
     pub const BUILD: &str = "󰑮";
+    /// Home icon used for the primary persisted tmux session.
+    pub const SESSION_PRIMARY: &str = "󰋜";
+    /// Pin icon used for user-persisted tmux sessions.
+    pub const SESSION_PERSISTED: &str = "󰐃";
+    /// Ghost icon used for ephemeral tmux sessions.
+    pub const SESSION_EPHEMERAL: &str = "󰊠";
 }
 
 /// Canonical definitions for fallback texts.
@@ -42,6 +48,10 @@ pub mod colours {
     pub const PEACH: &str = "#fab387";
     /// Red colour used for error or fallback display.
     pub const ERROR: &str = "#ff6e6f";
+    /// Dark surface background used for muted/ephemeral pills.
+    pub const SURFACE: &str = "#303446";
+    /// Dark terminal background used for dark text on bright accent pills.
+    pub const DARK_TEXT: &str = "#1c2433";
     /// Muted grey-blue used as the default divider symbol colour.
     pub const DIVIDER_GREY: &str = "#a6adc8";
     /// Light grey-blue used as the default font subtext colour.

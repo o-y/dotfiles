@@ -22,6 +22,27 @@ icon = "󰝘"
 colour = "match_left"
 
 # =====================================================================
+# Session Pill Appearance (Primary / Persisted / Ephemeral)
+# =====================================================================
+[session.primary]
+icon = "󰋜"
+bg = "#8caaee"
+fg = "#1c2433"
+bold = true
+
+[session.persisted]
+icon = "󰐃"
+bg = "#8caaee"
+fg = "#1c2433"
+bold = true
+
+[session.ephemeral]
+icon = "󰊠"
+bg = "#303446"
+fg = "#a6adc8"
+bold = false
+
+# =====================================================================
 # Custom Directory Rules
 # =====================================================================
 [[directories.rules]]
